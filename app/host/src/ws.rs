@@ -1,7 +1,7 @@
 //! Các kênh WebSocket: xác thực ghép nối (`/ws/join`), điều khiển (`/ws/device`) và luồng màn hình (`/ws/screen`).
 
 use crate::{
-    release_all_for,
+    audio, dxgi_capture, release_all_for,
     state::{const_eq, now_secs, PendingEntry},
     win_input, SharedState,
 };
@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::{
     net::SocketAddr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -46,18 +46,6 @@ pub async fn ws_join_upgrade(
     ws.on_upgrade(move |socket| handle_ws_join(socket, st, ip, q.slug, uid))
 }
 
-fn notify_direct_login(lang: &str, number: u32, device_code: &str, conn_type: &str) {
-    let is_en = lang == "en";
-    let mode_label = if conn_type == "remote" { "Remote" } else { "Local" };
-    let title = "MeRemote".to_string();
-    let body = if is_en {
-        format!("Device #{number} ({device_code}) connected directly via {mode_label}.")
-    } else {
-        format!("Thiết bị #{number} ({device_code}) vừa kết nối trực tiếp qua {mode_label}.")
-    };
-    win_input::show_windows_notification(&title, &body);
-}
-
 async fn handle_ws_join(
     mut socket: WebSocket,
     st: SharedState,
@@ -65,13 +53,12 @@ async fn handle_ws_join(
     slug: String,
     client_uid: String,
 ) {
-    let (direct, mode, lang, err_msg) = {
+    let (direct, mode, err_msg) = {
         let mut store = st.store.lock().await;
         let (ok, retry) = store.limiter.check(&ip);
         if !ok {
             (
                 false,
-                String::new(),
                 String::new(),
                 Some(json!({ "type": "error", "message": "rate_limited", "retry_after": retry })),
             )
@@ -80,23 +67,16 @@ async fn handle_ws_join(
                 (
                     false,
                     String::new(),
-                    String::new(),
                     Some(json!({ "type": "error", "message": "invalid_token" })),
                 )
             } else {
                 // Chỉ bỏ qua duyệt & mã 6 số nếu thiết bị đã từng ghép nối và chủ máy bật riêng cho phiên đó.
                 let can_direct = store.session_allows_direct_connect(&client_uid);
-                (
-                    can_direct,
-                    ticket.mode.clone(),
-                    store.config.language.clone(),
-                    None,
-                )
+                (can_direct, ticket.mode.clone(), None)
             }
         } else {
             (
                 false,
-                String::new(),
                 String::new(),
                 Some(json!({ "type": "error", "message": "invalid_token" })),
             )
@@ -110,7 +90,7 @@ async fn handle_ws_join(
     }
 
     if direct {
-        let sess = {
+        let (sess, grant, slot) = {
             let mut store = st.store.lock().await;
             let conn_type = if let Some(t) = store.pairings.get_mut(&slug) {
                 t.used = true;
@@ -119,26 +99,68 @@ async fn handle_ws_join(
                 mode.clone()
             };
             store.limiter.reset(&ip);
-            store.create_or_reuse_session(&conn_type, &client_uid)
+            let s = store.create_or_reuse_session(&conn_type, &client_uid);
+            let g = store.issue_join_grant(&s.id);
+            let sl = store.player_slot_for(&s.id);
+            store.push_notification("direct_login", s.number, &s.device_code, &s.conn_type);
+            (s, g, sl)
         };
-        notify_direct_login(&lang, sess.number, &sess.device_code, &sess.conn_type);
         let payload = json!({
             "type": "paired",
             "device_id": sess.id,
             "device_secret": sess.secret,
             "session_id": sess.id,
             "number": sess.number,
+            "player": format!("P{slot}"),
+            "player_slot": slot,
+            "controller_mode": sess.controller_mode,
             "device_code": sess.device_code,
             "conn_type": sess.conn_type,
             "permission": sess.permission,
+            "join_grant": grant,
             "reusable_url": format!("/d/{}", sess.device_slug),
         });
         let _ = socket.send(Message::Text(payload.to_string())).await;
         return;
     }
 
-    // Thiết bị mới hoặc phiên đang tắt "Trực tiếp kết nối" -> bắt buộc chủ máy duyệt rồi nhập mã 6 số.
-    if !wait_for_approval(&mut socket, &st, &slug, &mode, &client_uid, &ip).await {
+    // Thiết bị mới hoặc phiên đang tắt "Trực tiếp kết nối" -> bắt buộc chủ máy phê duyệt.
+    if !wait_for_approval(&mut socket, &st, &slug, &mode, &client_uid, &ip, true).await {
+        return;
+    }
+
+    // Kết nối Local chỉ cần phê duyệt (bỏ qua bước nhập mã 6 số).
+    if mode != "remote" {
+        let (sess, grant, slot) = {
+            let mut store = st.store.lock().await;
+            let conn_type = if let Some(t) = store.pairings.get_mut(&slug) {
+                t.used = true;
+                t.mode.clone()
+            } else {
+                "local".to_string()
+            };
+            store.limiter.reset(&ip);
+            let s = store.create_or_reuse_session(&conn_type, &client_uid);
+            let g = store.issue_join_grant(&s.id);
+            let sl = store.player_slot_for(&s.id);
+            (s, g, sl)
+        };
+        let payload = json!({
+            "type": "paired",
+            "device_id": sess.id,
+            "device_secret": sess.secret,
+            "session_id": sess.id,
+            "number": sess.number,
+            "player": format!("P{slot}"),
+            "player_slot": slot,
+            "controller_mode": sess.controller_mode,
+            "device_code": sess.device_code,
+            "conn_type": sess.conn_type,
+            "permission": sess.permission,
+            "join_grant": grant,
+            "reusable_url": format!("/d/{}", sess.device_slug),
+        });
+        let _ = socket.send(Message::Text(payload.to_string())).await;
         return;
     }
 
@@ -156,12 +178,13 @@ async fn wait_for_approval(
     st: &SharedState,
     slug: &str,
     mode: &str,
-    client_uid: &str,
+    device_label: &str,
     ip: &str,
+    check_ticket: bool,
 ) -> bool {
     let req_id = uuid::Uuid::new_v4().to_string();
-    let label = if !client_uid.is_empty() {
-        client_uid.chars().take(8).collect::<String>().to_uppercase()
+    let label = if !device_label.is_empty() {
+        device_label.chars().take(12).collect::<String>().to_uppercase()
     } else {
         ip.to_string()
     };
@@ -193,12 +216,13 @@ async fn wait_for_approval(
         tokio::time::sleep(Duration::from_millis(100)).await;
         let status = {
             let mut store = st.store.lock().await;
-            if store
-                .pairings
-                .get(slug)
-                .map(|t| t.used || t.is_expired())
-                .unwrap_or(true)
-            {
+            let ticket_invalid = check_ticket
+                && store
+                    .pairings
+                    .get(slug)
+                    .map(|t| t.used || t.is_expired())
+                    .unwrap_or(true);
+            if ticket_invalid {
                 "invalid"
             } else if let Some(p) = store.pending.get_mut(&req_id) {
                 if now_secs() > p.expires_at && p.action.is_none() {
@@ -311,15 +335,26 @@ async fn verify_join_code(
                     .await;
             }
             Ok(Some(sess)) => {
+                let (grant, slot) = {
+                    let mut store = st.store.lock().await;
+                    (
+                        store.issue_join_grant(&sess.id),
+                        store.player_slot_for(&sess.id),
+                    )
+                };
                 let payload = json!({
                     "type": "paired",
                     "device_id": sess.id,
                     "device_secret": sess.secret,
                     "session_id": sess.id,
                     "number": sess.number,
+                    "player": format!("P{slot}"),
+                    "player_slot": slot,
+                    "controller_mode": sess.controller_mode,
                     "device_code": sess.device_code,
                     "conn_type": sess.conn_type,
                     "permission": sess.permission,
+                    "join_grant": grant,
                     "reusable_url": format!("/d/{}", sess.device_slug),
                 });
                 let _ = socket.send(Message::Text(payload.to_string())).await;
@@ -337,6 +372,7 @@ async fn verify_join_code(
 pub struct DeviceWsQuery {
     device_id: String,
     device_secret: String,
+    grant: Option<String>,
 }
 
 pub async fn ws_device_upgrade(
@@ -344,7 +380,8 @@ pub async fn ws_device_upgrade(
     State(st): State<SharedState>,
     Query(q): Query<DeviceWsQuery>,
 ) -> Response {
-    ws.on_upgrade(move |socket| handle_ws_device(socket, st, q.device_id, q.device_secret))
+    let grant = q.grant.unwrap_or_default();
+    ws.on_upgrade(move |socket| handle_ws_device(socket, st, q.device_id, q.device_secret, grant))
 }
 
 async fn handle_ws_device(
@@ -352,12 +389,11 @@ async fn handle_ws_device(
     st: SharedState,
     device_id: String,
     device_secret: String,
+    grant: String,
 ) {
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let (paired_msg, notify_info) = {
+    let check = {
         let mut store = st.store.lock().await;
-        let lang = store.config.language.clone();
-        let Some(sess) = store.sessions.get_mut(&device_id) else {
+        let Some(sess) = store.sessions.get(&device_id) else {
             let _ = socket.close().await;
             return;
         };
@@ -365,19 +401,45 @@ async fn handle_ws_device(
             let _ = socket.close().await;
             return;
         }
+        let dc = sess.direct_connect;
+        let ctype = sess.conn_type.clone();
+        let dcode = sess.device_code.clone();
+        // Nếu vừa chuyển từ /ws/join sang với mã bàn giao 1 lần hợp lệ -> không hỏi duyệt lần 2!
+        let has_grant = store.consume_join_grant(&grant, &device_id);
+        (dc, has_grant, ctype, dcode)
+    };
+    let (direct_connect, has_grant, conn_type, device_code) = check;
+
+    // Nếu không có mã bàn giao 1 lần VÀ phiên đang TẮT "Trực tiếp kết nối" -> bắt buộc chủ máy phê duyệt.
+    if !has_grant
+        && !direct_connect
+        && !wait_for_approval(&mut socket, &st, "reconnect", &conn_type, &device_code, "", false).await
+    {
+        return;
+    }
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let paired_msg = {
+        let mut store = st.store.lock().await;
+        let slot = store.player_slot_for(&device_id);
+        let Some(sess) = store.sessions.get_mut(&device_id) else {
+            let _ = socket.close().await;
+            return;
+        };
         sess.status = "online".to_string();
         sess.last_seen = now_secs();
-        let info = if sess.direct_connect {
-            Some((lang, sess.number, sess.device_code.clone(), sess.conn_type.clone()))
-        } else {
-            None
-        };
+        let number = sess.number;
+        let dcode = sess.device_code.clone();
+        let ctype = sess.conn_type.clone();
         let msg = json!({
             "type": "paired",
             "device_id": sess.id,
             "device_secret": sess.secret,
             "session_id": sess.id,
             "number": sess.number,
+            "player": format!("P{slot}"),
+            "player_slot": slot,
+            "controller_mode": sess.controller_mode,
             "device_code": sess.device_code,
             "conn_type": sess.conn_type,
             "permission": sess.permission,
@@ -385,12 +447,11 @@ async fn handle_ws_device(
         });
         store.control_tx.insert(device_id.clone(), tx);
         store.pressed_keys.entry(device_id.clone()).or_default();
-        (msg, info)
+        if !has_grant && direct_connect {
+            store.push_notification("direct_login", number, &dcode, &ctype);
+        }
+        msg
     };
-
-    if let Some((lang, number, code, conn_type)) = notify_info {
-        notify_direct_login(&lang, number, &code, &conn_type);
-    }
 
     if socket
         .send(Message::Text(paired_msg.to_string()))
@@ -631,13 +692,17 @@ async fn handle_ws_screen(mut socket: WebSocket, st: SharedState, q: ScreenWsQue
     }
 
     let interval = Duration::from_secs_f64(1.0 / eff_fps);
-    let mut capturer = Some(win_input::ScreenCapturer::new());
+    let dxgi_timeout_ms = (interval.as_millis() as u32).clamp(4, 33);
+    let mut capturer = Some(dxgi_capture::HybridCapturer::new());
     let (mut sender, mut receiver) = socket.split();
 
-    // Điều khiển luồng bằng frame-ack: tránh dồn hàng chục khung hình vào bộ đệm TCP khi mạng yếu.
+    // Cửa sổ tín dụng 2 khung hình: cho phép encode / truyền mạng / giải mã chạy song song mà không dồn bộ đệm TCP.
+    const MAX_IN_FLIGHT: i64 = 2;
     let ack_notify = Arc::new(Notify::new());
-    let ack_enabled = Arc::new(AtomicBool::new(false));
+    let in_flight = Arc::new(AtomicI64::new(0));
+    let ack_enabled = Arc::new(AtomicI64::new(0));
     let ack_notify_rx = ack_notify.clone();
+    let in_flight_rx = in_flight.clone();
     let ack_enabled_rx = ack_enabled.clone();
 
     let ping_check = tokio::spawn(async move {
@@ -645,11 +710,19 @@ async fn handle_ws_screen(mut socket: WebSocket, st: SharedState, q: ScreenWsQue
             match msg {
                 Message::Close(_) => break,
                 Message::Text(t) if t == "ack" => {
-                    ack_enabled_rx.store(true, Ordering::Relaxed);
+                    ack_enabled_rx.store(1, Ordering::Relaxed);
+                    let prev = in_flight_rx.fetch_sub(1, Ordering::Relaxed);
+                    if prev <= 0 {
+                        in_flight_rx.store(0, Ordering::Relaxed);
+                    }
                     ack_notify_rx.notify_one();
                 }
                 Message::Binary(b) if b.len() == 1 && b[0] == 1 => {
-                    ack_enabled_rx.store(true, Ordering::Relaxed);
+                    ack_enabled_rx.store(1, Ordering::Relaxed);
+                    let prev = in_flight_rx.fetch_sub(1, Ordering::Relaxed);
+                    if prev <= 0 {
+                        in_flight_rx.store(0, Ordering::Relaxed);
+                    }
                     ack_notify_rx.notify_one();
                 }
                 _ => {}
@@ -669,12 +742,19 @@ async fn handle_ws_screen(mut socket: WebSocket, st: SharedState, q: ScreenWsQue
             break;
         }
 
+        if ack_enabled.load(Ordering::Relaxed) == 1
+            && in_flight.load(Ordering::Relaxed) >= MAX_IN_FLIGHT
+        {
+            let _ = tokio::time::timeout(Duration::from_millis(80), ack_notify.notified()).await;
+            continue;
+        }
+
         let start = Instant::now();
         let Some(mut cap) = capturer.take() else {
             break;
         };
         let Ok((cap_back, frame)) = tokio::task::spawn_blocking(move || {
-            let f = cap.capture_jpeg(eff_quality, eff_scale);
+            let f = cap.capture_jpeg(dxgi_timeout_ms, eff_quality, eff_scale);
             (cap, f)
         })
         .await
@@ -684,20 +764,98 @@ async fn handle_ws_screen(mut socket: WebSocket, st: SharedState, q: ScreenWsQue
         capturer = Some(cap_back);
 
         if let Some(bytes) = frame {
+            in_flight.fetch_add(1, Ordering::Relaxed);
             if sender.send(Message::Binary(bytes)).await.is_err() {
                 break;
-            }
-            if ack_enabled.load(Ordering::Relaxed) {
-                let _ = tokio::time::timeout(Duration::from_millis(250), ack_notify.notified()).await;
             }
         }
 
         let elapsed = start.elapsed();
         if elapsed < interval {
             tokio::time::sleep(interval - elapsed).await;
-        } else {
-            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     }
     ping_check.abort();
+}
+
+// ============================================================================
+// 4. Luồng âm thanh hệ thống WASAPI Loopback (`/ws/audio`)
+// ============================================================================
+
+#[derive(Deserialize)]
+pub struct AudioWsQuery {
+    session_id: String,
+    rate: Option<u32>,
+    ch: Option<u16>,
+}
+
+pub async fn ws_audio_upgrade(
+    ws: WebSocketUpgrade,
+    State(st): State<SharedState>,
+    Query(q): Query<AudioWsQuery>,
+) -> Response {
+    ws.on_upgrade(move |socket| handle_ws_audio(socket, st, q))
+}
+
+async fn handle_ws_audio(mut socket: WebSocket, st: SharedState, q: AudioWsQuery) {
+    let (allowed, exists) = {
+        let store = st.store.lock().await;
+        (
+            store.config.audio_enabled,
+            store.sessions.contains_key(&q.session_id),
+        )
+    };
+    if !allowed {
+        let _ = socket
+            .send(Message::Text(
+                json!({ "type": "error", "message": "audio_disabled" }).to_string(),
+            ))
+            .await;
+        let _ = socket.close().await;
+        return;
+    }
+    if !exists {
+        let _ = socket
+            .send(Message::Text(
+                json!({ "type": "error", "message": "session_not_found" }).to_string(),
+            ))
+            .await;
+        let _ = socket.close().await;
+        return;
+    }
+
+    let rate = q.rate.unwrap_or(32000).clamp(16000, 48000);
+    let ch = q.ch.unwrap_or(2).clamp(1, 2);
+
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
+    let stop = Arc::new(AtomicBool::new(false));
+    let _cap_thread = audio::spawn_loopback_capture(rate, ch, stop.clone(), tx);
+
+    let (mut sender, mut receiver) = socket.split();
+    let recv_task = tokio::spawn(async move {
+        while let Some(Ok(msg)) = receiver.next().await {
+            if matches!(msg, Message::Close(_)) {
+                break;
+            }
+        }
+    });
+
+    while let Some(pkt) = rx.recv().await {
+        if recv_task.is_finished() {
+            break;
+        }
+        let still_ok = {
+            let store = st.store.lock().await;
+            store.config.audio_enabled && store.sessions.contains_key(&q.session_id)
+        };
+        if !still_ok {
+            break;
+        }
+        if sender.send(Message::Binary(pkt)).await.is_err() {
+            break;
+        }
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    recv_task.abort();
 }

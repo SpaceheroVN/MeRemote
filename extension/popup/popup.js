@@ -93,14 +93,33 @@
     });
   }
 
+  async function stopHostDirect() {
+    try {
+      const r = await fetch(baseUrl() + "/api/host/shutdown", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        signal: AbortSignal.timeout(2500),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  }
+
   btnToggleHost.onclick = async () => {
     btnToggleHost.disabled = true;
     const action = hostOnline ? "stop" : "start";
     statusEl.textContent = action === "start" ? t("msg.host_starting") : t("msg.host_stopping");
     statusBox.className = "status-box";
     try {
-      await sendNative(action);
-      await new Promise((r) => setTimeout(r, 1400));
+      if (action === "stop") {
+        const stoppedDirect = await stopHostDirect();
+        if (!stoppedDirect) await sendNative("stop");
+      } else {
+        await sendNative("start");
+      }
+      await new Promise((r) => setTimeout(r, action === "stop" ? 900 : 1200));
       await checkHost();
     } catch (err) {
       const detail = err && err.message && err.message !== "native_missing" ? ` (${err.message})` : "";

@@ -60,4 +60,6 @@ const MR_KB_61_ROWS = [
 const MR_DEFAULT_PROFILES = {
   p1: { up: "up", down: "down", left: "left", right: "right", center: "enter", a: "z", b: "x", x: "a", y: "s", l: "q", r: "w", l2: "1", r2: "2", start: "enter", select: "space" },
   p2: { up: "i", down: "k", left: "j", right: "l", center: "shift", a: "u", b: "o", x: "n", y: "m", l: "7", r: "8", l2: "9", r2: "0", start: "shift", select: "back" },
+  p3: { up: "t", down: "g", left: "f", right: "h", center: "r", a: "v", b: "b", x: "c", y: "y", l: "4", r: "5", l2: "3", r2: "6", start: "r", select: "tab" },
+  p4: { up: "numpad8", down: "numpad2", left: "numpad4", right: "numpad6", center: "numpad5", a: "numpad1", b: "numpad3", x: "numpad7", y: "numpad9", l: "/", r: "*", l2: "-", r2: "+", start: "numpad0", select: "." },
 };

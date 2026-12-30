@@ -14,6 +14,13 @@
   let pollBusy = false;
   let lastPendingSig = "";
   let lastSessionsSig = "";
+  let lastNotifId = null;
+  let lastDriverReport = null;
+  let lastNetStatus = null;
+  let savedConfigSig = "";
+  let cfgOfflineOnly = false;
+  let offlineBackoffMs = 3000;
+  let nextOfflineProbeAt = 0;
   let langPref = localStorage.getItem("mr_lang") || "auto";
   let themePref = localStorage.getItem("mr_theme") || "auto";
   let lang = "vi";
@@ -176,30 +183,6 @@
     for (const d of dropdownInstances) d.sync();
   }
 
-  // ---------------- Hover Tooltips ----------------
-  const tipEl = $("floatingTip");
-  let activeTipTarget = null;
-  function showTooltipFor(target) {
-    const key = target.getAttribute("data-i18n-tip");
-    if (!key) return;
-    const text = t(key);
-    if (!text) return;
-    tipEl.textContent = text;
-    tipEl.classList.add("visible");
-    const rect = target.getBoundingClientRect();
-    const tipRect = tipEl.getBoundingClientRect();
-    let top = rect.top - tipRect.height - 8;
-    if (top < 8) top = rect.bottom + 8;
-    let left = rect.left + (rect.width - tipRect.width) / 2;
-    left = Math.max(10, Math.min(window.innerWidth - tipRect.width - 10, left));
-    tipEl.style.top = `${top}px`;
-    tipEl.style.left = `${left}px`;
-  }
-  document.querySelectorAll(".has-tip").forEach((el) => {
-    el.addEventListener("mouseenter", () => { activeTipTarget = el; showTooltipFor(el); });
-    el.addEventListener("mouseleave", () => { if (activeTipTarget === el) { activeTipTarget = null; tipEl.classList.remove("visible"); } });
-  });
-
   // ---------------- i18n & Theme ----------------
   function applyTheme() {
     document.body.setAttribute("data-theme", themePref);
@@ -217,11 +200,20 @@
     syncAllDropdowns();
     updateHostToggleBtn();
     setPairMode(pairMode);
+    if (hostOnline) {
+      if (lastDriverReport) renderDrivers(lastDriverReport);
+      if (lastNetStatus) renderNetworkStatus(lastNetStatus);
+    } else {
+      renderHostOfflineState();
+    }
+    updateQrVlanNote();
+    updateSettingsDirtyState();
   }
   async function loadI18n() {
     const l = resolveLang();
     strings = MR_I18N && MR_I18N[l] ? { ...MR_I18N[l] } : {};
     applyLang();
+    if (!hostOnline) return;
     try {
       const r = await fetch(baseUrl() + "/api/i18n?lang=" + l, { signal: AbortSignal.timeout(2500) });
       if (r.ok) {
@@ -264,9 +256,37 @@
     }
   }
 
+  function renderHostOfflineState() {
+    lastDriverReport = null;
+    lastNetStatus = null;
+    const drvBadge = $("driverReadyBadge");
+    if (drvBadge) {
+      drvBadge.className = "badge neutral";
+      drvBadge.textContent = t("status.offline");
+    }
+    const drvList = $("driverList");
+    if (drvList) {
+      drvList.innerHTML = "";
+      const empty = document.createElement("div");
+      empty.className = "driver-empty";
+      empty.textContent = t("driver.host_offline");
+      drvList.appendChild(empty);
+    }
+    const netBox = $("netStatusBox");
+    const netMeta = $("netMetaList");
+    const netMsg = $("netStatusMsg");
+    if (netBox && netMeta && netMsg) {
+      netBox.className = "net-status-box";
+      netMeta.textContent = "";
+      netMsg.textContent = t("net.host_offline");
+    }
+  }
+
   function renderHostStatus(online, ip = "", port = "") {
     hostOnline = Boolean(online);
     if (hostOnline && ip && port) {
+      offlineBackoffMs = 3000;
+      nextOfflineProbeAt = 0;
       $("hostInfo").textContent = t("status.host_online", { ip, port });
       $("hostPill").className = "host-pill ok";
       $("hostDot").className = "dot online";
@@ -275,8 +295,10 @@
       $("hostInfo").textContent = t("msg.host_not_found");
       $("hostPill").className = "host-pill err";
       $("hostDot").className = "dot";
+      renderHostOfflineState();
     }
     updateHostToggleBtn();
+    updateSettingsDirtyState(false);
   }
 
   function applyCachedHostStatus() {
@@ -288,7 +310,27 @@
     } catch {}
   }
 
-  async function checkHost() {
+  // Dùng Native Messaging để dò trạng thái máy chủ khi đang tắt, tránh spam lỗi ERR_CONNECTION_REFUSED trên Console.
+  async function checkHost(forceHttp = false) {
+    if (!forceHttp && !hostOnline) {
+      try {
+        const resp = await sendNative("status");
+        if (resp && resp.ok && !resp.running) {
+          localStorage.setItem(HOST_CACHE_KEY, JSON.stringify({ online: false, ts: Date.now() }));
+          renderHostStatus(false);
+          return;
+        }
+      } catch {
+        // Nếu chưa cài trình khởi động nhanh một chạm, giãn chu kỳ kiểm tra HTTP thay vì spam mỗi 3 giây.
+        const now = Date.now();
+        if (now < nextOfflineProbeAt) {
+          renderHostStatus(false);
+          return;
+        }
+        offlineBackoffMs = Math.min(60000, Math.round(offlineBackoffMs * 1.8));
+        nextOfflineProbeAt = now + offlineBackoffMs;
+      }
+    }
     try {
       const j = await api("/api/ip");
       localStorage.setItem(HOST_CACHE_KEY, JSON.stringify({ online: true, ip: j.ip, port: j.port, ts: Date.now() }));
@@ -315,20 +357,40 @@
     });
   }
 
+  async function stopHostDirect() {
+    try {
+      const r = await fetch(baseUrl() + "/api/host/shutdown", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        signal: AbortSignal.timeout(2500),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  }
+
   $("btnToggleHost").onclick = async () => {
     const btn = $("btnToggleHost");
     btn.setAttribute("data-loading", "true");
     const action = hostOnline ? "stop" : "start";
     showToast(action === "start" ? t("msg.host_starting") : t("msg.host_stopping"));
     try {
-      await sendNative(action);
-      await new Promise((r) => setTimeout(r, 1500));
-      await checkHost();
+      if (action === "stop") {
+        const stoppedDirect = await stopHostDirect();
+        if (!stoppedDirect) await sendNative("stop");
+      } else {
+        await sendNative("start");
+      }
+      await new Promise((r) => setTimeout(r, action === "stop" ? 900 : 1200));
+      offlineBackoffMs = 3000;
+      nextOfflineProbeAt = 0;
+      await checkHost(action === "start");
       if (hostOnline) {
         await loadI18n();
         await loadConfig();
-        await loadPending();
-        await loadSessions();
+        await Promise.all([loadDrivers(), loadNetworkStatus(), loadPending(), loadSessions()]);
       }
     } catch (err) {
       $("hostDownloadLink").classList.remove("hidden");
@@ -340,6 +402,54 @@
   };
 
   // ---------------- Config ----------------
+  function currentConfigSig() {
+    return JSON.stringify({
+      language: $("selLang").value,
+      theme: $("selTheme").value,
+      mode: $("selMode").value,
+      permission: $("selPerm").value,
+      fps: parseInt($("selFps").value, 10) || 60,
+      jpeg_quality: parseInt($("selQuality").value, 10) || 90,
+      stream_scale: parseInt($("selScale").value, 10) || 100,
+      ip_public: $("cfgIpPublic").value.trim(),
+      download_dir: cleanDirPath($("cfgDownloadDir").value),
+      audio_enabled: $("chkAudioEnabled").checked,
+    });
+  }
+
+  function updateSettingsDirtyState(justSaved = false) {
+    const panel = $("panelSettings");
+    const statusEl = $("cfgStatus");
+    const saveBtn = $("btnSaveCfg");
+    if (!panel || !statusEl || !saveBtn) return;
+
+    const dirty = savedConfigSig !== "" && currentConfigSig() !== savedConfigSig;
+    panel.classList.toggle("is-dirty", dirty);
+    statusEl.classList.remove("hidden");
+
+    if (!hostOnline && savedConfigSig === "") {
+      statusEl.className = "badge neutral panel-head-status";
+      statusEl.textContent = t("status.offline");
+      saveBtn.className = "btn secondary full";
+      saveBtn.disabled = false;
+    } else if (dirty) {
+      statusEl.className = "badge neutral panel-head-status";
+      statusEl.textContent = t("setting.unsaved");
+      saveBtn.className = "btn primary full";
+      saveBtn.disabled = false;
+    } else if (cfgOfflineOnly || !hostOnline) {
+      statusEl.className = "badge neutral panel-head-status";
+      statusEl.textContent = t("setting.offline_saved");
+      saveBtn.className = "btn secondary full";
+      saveBtn.disabled = false;
+    } else {
+      statusEl.className = "badge online panel-head-status";
+      statusEl.textContent = justSaved ? t("setting.saved") : t("setting.saved_state");
+      saveBtn.className = "btn secondary full";
+      saveBtn.disabled = savedConfigSig !== "";
+    }
+  }
+
   function applyDownloadDirUI(j) {
     const cleaned = cleanDirPath(j.download_dir || "");
     $("cfgDownloadDir").value = cleaned;
@@ -357,6 +467,7 @@
       $("selQuality").value = String(j.jpeg_quality || 90);
       $("selScale").value = String(j.stream_scale || 100);
       $("cfgIpPublic").value = j.ip_public || "";
+      $("chkAudioEnabled").checked = j.audio_enabled !== false;
       applyDownloadDirUI(j);
       if (j.language && ["auto", "vi", "en"].includes(j.language)) {
         langPref = j.language;
@@ -366,12 +477,15 @@
         themePref = j.theme;
         localStorage.setItem("mr_theme", themePref);
       }
-      $("cfgStatus").textContent = "";
+      cfgOfflineOnly = false;
       applyTheme();
       applyLang();
+      savedConfigSig = currentConfigSig();
+      updateSettingsDirtyState(false);
     } catch {
-      $("cfgStatus").textContent = t("setting.offline_saved");
-      $("cfgStatus").className = "msg";
+      cfgOfflineOnly = true;
+      savedConfigSig = currentConfigSig();
+      updateSettingsDirtyState(false);
     }
   }
 
@@ -380,11 +494,31 @@
     if ($("cfgDownloadDir").value !== cleaned) {
       $("cfgDownloadDir").value = cleaned;
     }
+    updateSettingsDirtyState(false);
   });
   $("cfgDownloadDir").addEventListener("paste", () => {
     setTimeout(() => {
       $("cfgDownloadDir").value = cleanDirPath($("cfgDownloadDir").value);
+      updateSettingsDirtyState(false);
     }, 0);
+  });
+
+  [
+    "selLang",
+    "selTheme",
+    "selMode",
+    "selPerm",
+    "selFps",
+    "selQuality",
+    "selScale",
+    "cfgIpPublic",
+    "cfgDownloadDir",
+    "chkAudioEnabled",
+  ].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("change", () => updateSettingsDirtyState(false));
+    el.addEventListener("input", () => updateSettingsDirtyState(false));
   });
 
   $("btnBrowseDir").onclick = async () => {
@@ -400,6 +534,7 @@
       const j = await r.json();
       if (j.ok && j.path) {
         $("cfgDownloadDir").value = cleanDirPath(j.path);
+        updateSettingsDirtyState(false);
       }
     } catch {
       showToast(t("error.folder_picker_failed"), "err");
@@ -425,6 +560,7 @@
       stream_scale: parseInt($("selScale").value, 10) || 100,
       ip_public: $("cfgIpPublic").value.trim(),
       download_dir: cleanDir,
+      audio_enabled: $("chkAudioEnabled").checked,
       language: langPref,
       theme: themePref,
     };
@@ -433,12 +569,147 @@
     try {
       const saved = await api("/api/config", { method: "POST", body: JSON.stringify(payload) });
       applyDownloadDirUI(saved);
-      $("cfgStatus").textContent = t("setting.saved");
-      $("cfgStatus").className = "msg ok";
+      updateQrVlanNote();
+      cfgOfflineOnly = false;
+      savedConfigSig = currentConfigSig();
+      updateSettingsDirtyState(true);
       showToast(t("setting.saved"), "ok");
+      loadNetworkStatus();
     } catch {
-      $("cfgStatus").textContent = t("setting.offline_saved");
-      $("cfgStatus").className = "msg";
+      cfgOfflineOnly = true;
+      savedConfigSig = currentConfigSig();
+      updateSettingsDirtyState(false);
+    } finally {
+      btn.removeAttribute("data-loading");
+    }
+  };
+
+  // ---------------- Driver Diagnostics & Network / Virtual LAN ----------------
+  function updateQrVlanNote() {
+    const note = $("qrVlanNote");
+    if (!note) return;
+    const isGamepadOnly = $("selMode").value === "console_only";
+    const show = isGamepadOnly && pairMode === "local";
+    note.classList.toggle("hidden", !show);
+  }
+
+  function renderDrivers(report) {
+    lastDriverReport = report;
+    const ready = Boolean(report && report.gamepad_driver_ready);
+    const badge = $("driverReadyBadge");
+    if (ready) {
+      badge.className = "badge online";
+      badge.textContent = t("driver.ready");
+    } else {
+      badge.className = "badge neutral";
+      badge.textContent = t("driver.not_ready");
+    }
+
+    const list = $("driverList");
+    list.innerHTML = "";
+    const items = (report && report.drivers) || [];
+    for (const d of items) {
+      const row = document.createElement("div");
+      row.className = "driver-row";
+
+      const name = document.createElement("span");
+      name.className = "driver-name";
+      name.textContent = d.name;
+
+      const note = document.createElement("span");
+      note.className = "driver-note";
+      note.textContent = t(d.note_key || "");
+
+      const st = document.createElement("span");
+      st.className = "driver-status badge " + (d.status === "running" || d.status === "installed" ? "online" : "neutral");
+      if (d.status === "running") {
+        st.textContent = t("driver.running");
+      } else if (d.status === "installed") {
+        st.textContent = t("driver.installed");
+      } else if (d.status === "planned") {
+        st.textContent = t("driver.planned");
+      } else {
+        st.textContent = t("driver.missing");
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "driver-actions";
+      if (d.url) {
+        const link = document.createElement("a");
+        link.className = "btn secondary btn-sm";
+        link.href = d.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        const useGuide = d.kind === "custom" || d.id === "winuhid";
+        link.textContent = useGuide ? t("driver.guide") : t("driver.download");
+        actions.appendChild(link);
+      }
+
+      row.append(name, note, st, actions);
+      list.appendChild(row);
+    }
+  }
+
+  function renderNetworkStatus(net) {
+    lastNetStatus = net;
+    const box = $("netStatusBox");
+    const meta = $("netMetaList");
+    const msg = $("netStatusMsg");
+    if (!box || !meta || !msg || !net) return;
+
+    const parts = [t("net.lan_ip", { ip: net.lan_ip || "-", port: net.port || 8765 })];
+    const pubLabel = net.ip_public ? net.ip_public : t("net.not_configured");
+    parts.push(t("net.public_ip", { ip: pubLabel }));
+    meta.textContent = parts.join(" · ");
+
+    const vlans = net.virtual_lans || [];
+    const vlanText = vlans.length
+      ? t("net.vlan_detected", { names: vlans.map((v) => `${v.kind} ${v.ip}`).join(", ") })
+      : t("net.vlan_none");
+
+    if (net.warning === "no_public_ip") {
+      box.className = "net-status-box is-warn";
+      msg.textContent = `${t("net.warn_no_public_ip")} ${vlanText}.`;
+    } else if (net.warning === "port_closed") {
+      box.className = "net-status-box is-warn";
+      msg.textContent = `${t("net.warn_port_closed", { port: net.port, ip: net.ip_public })} ${vlanText}.`;
+    } else if (net.port_reachable === true) {
+      box.className = "net-status-box is-ok";
+      msg.textContent = `${t("net.ok_external", { ip: net.ip_public, port: net.port })} · ${vlanText}.`;
+    } else {
+      box.className = "net-status-box";
+      msg.textContent = vlanText;
+    }
+  }
+
+  async function loadDrivers() {
+    try {
+      const report = await api("/api/drivers");
+      renderDrivers(report);
+    } catch {}
+  }
+
+  async function loadNetworkStatus() {
+    try {
+      const net = await api("/api/network/status");
+      renderNetworkStatus(net);
+    } catch {}
+  }
+
+  $("selMode").addEventListener("change", updateQrVlanNote);
+
+  $("btnRefreshDrivers").onclick = async () => {
+    const btn = $("btnRefreshDrivers");
+    btn.setAttribute("data-loading", "true");
+    try {
+      if (!hostOnline) {
+        offlineBackoffMs = 3000;
+        nextOfflineProbeAt = 0;
+        await checkHost(true);
+      }
+      if (hostOnline) {
+        await Promise.all([loadDrivers(), loadNetworkStatus()]);
+      }
     } finally {
       btn.removeAttribute("data-loading");
     }
@@ -454,6 +725,8 @@
     if (!activeSlug) {
       $("pairInfo").textContent = pairMode === "local" ? t("pair.local_desc") : t("pair.remote_desc");
     }
+    updateQrVlanNote();
+    updateSettingsDirtyState();
   }
   $("segPair").addEventListener("click", (e) => {
     const tab = e.target.closest(".dn-tab");
@@ -485,13 +758,19 @@
     return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
   }
 
-  function updateTotpDisplay(code6, codeRemain, totalRemain) {
-    $("qrCode6").textContent = code6 || "------";
+  function updateTotpDisplay(code6, codeRemain, totalRemain, mode = pairMode) {
+    const isRemote = mode === "remote";
+    $("totpOnly").classList.toggle("hidden", !isRemote);
     $("qrCountdown").textContent = formatMMSS(totalRemain);
-    $("totpCountdown").textContent = t("pair.code_rotate", { seconds: codeRemain });
-    const pct = Math.max(0, Math.min(100, (codeRemain / 30) * 100));
-    $("totpFill").style.width = `${pct}%`;
-    $("totpFill").classList.toggle("warn", codeRemain <= 7);
+    if (isRemote) {
+      $("qrCode6").textContent = code6 || "------";
+      $("totpCountdown").textContent = t("pair.code_rotate", { seconds: codeRemain });
+      const pct = Math.max(0, Math.min(100, (codeRemain / 30) * 100));
+      $("totpFill").style.width = `${pct}%`;
+      $("totpFill").classList.toggle("warn", codeRemain <= 7);
+    } else {
+      $("totpCountdown").textContent = t("pending.waiting");
+    }
   }
 
   function startQrWatcher(slug) {
@@ -511,7 +790,7 @@
           clearActiveQr(t("pair.qr_expired"), "err");
           return;
         }
-        updateTotpDisplay(st.code_6, st.code_expires_in, st.expires_in);
+        updateTotpDisplay(st.code_6, st.code_expires_in, st.expires_in, st.mode || pairMode);
       } catch {}
     }, 1000);
   }
@@ -526,7 +805,8 @@
       $("qrUrl").value = j.url;
       $("pairInfo").textContent = "";
       $("pairInfo").className = "msg hidden";
-      updateTotpDisplay(j.code_6, j.code_expires_in, j.expires_in);
+      updateTotpDisplay(j.code_6, j.code_expires_in, j.expires_in, j.mode || pairMode);
+      updateQrVlanNote();
       $("qrArea").classList.remove("hidden");
       startQrWatcher(j.slug);
     } catch (err) {
@@ -540,9 +820,14 @@
   $("btnCopyUrl").onclick = async () => {
     const url = $("qrUrl").value;
     if (!url) return;
-    try { await navigator.clipboard.writeText(url); }
-    catch { $("qrUrl").select(); document.execCommand("copy"); }
-    showToast(t("pair.link_copied"), "ok");
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast(t("pair.link_copied"), "ok");
+    } catch {
+      $("qrUrl").focus();
+      $("qrUrl").select();
+      showToast(t("error.generic", { message: "clipboard" }), "err");
+    }
   };
 
   // ---------------- Pending Approvals ----------------
@@ -573,15 +858,17 @@
 
       const meta = document.createElement("div");
       meta.className = "msg";
-      const remain = p.expires_at ? Math.max(0, Math.ceil(p.expires_at - now)) : 0;
-      const stText = p.action === "approve"
-        ? t("status.approved")
-        : p.action === "reject"
-          ? t("status.rejected")
-          : p.action === "expired"
-            ? t("status.expired")
-            : t("pending.remain", { seconds: remain });
-      meta.textContent = stText;
+      if (p.action === "approve") {
+        meta.textContent = t("status.approved");
+      } else if (p.action === "reject") {
+        meta.textContent = t("status.rejected");
+      } else if (p.action === "expired") {
+        meta.textContent = t("status.expired");
+      } else {
+        const remain = p.expires_at ? Math.max(0, Math.ceil(p.expires_at - now)) : 0;
+        meta.dataset.expiresAt = String(p.expires_at || 0);
+        meta.textContent = t("pending.remain", { seconds: remain });
+      }
 
       card.append(top, meta);
       if (p.action === null) {
@@ -617,22 +904,33 @@
     }
   });
 
+  function tickPendingCountdowns() {
+    const now = Date.now() / 1000;
+    document.querySelectorAll("#pendingList [data-expires-at]").forEach((el) => {
+      const exp = parseFloat(el.dataset.expiresAt || "0");
+      if (!exp) return;
+      const remain = Math.max(0, Math.ceil(exp - now));
+      el.textContent = remain > 0 ? t("pending.remain", { seconds: remain }) : t("status.expired");
+    });
+  }
+
   async function loadPending(force = false) {
     try {
       const j = await api("/api/pending");
       const list = j.pending || [];
-      const sig = JSON.stringify(list.map((p) => [p.session_id, p.action, p.expires_at ? Math.ceil(p.expires_at - Date.now() / 1000) : 0]));
-      if (!force && sig === lastPendingSig) return;
+      const sig = JSON.stringify(list.map((p) => [p.session_id, p.action, p.mode, p.device_label]));
+      if (!force && sig === lastPendingSig) {
+        tickPendingCountdowns();
+        return;
+      }
       lastPendingSig = sig;
       renderPending(list);
     } catch {}
   }
 
   // ---------------- Sessions Table ----------------
-  function modeLabel(mode) {
-    if (mode === "console_only") return t("setting.mode.console_only");
-    if (mode === "remote_only") return t("setting.mode.remote_only");
-    return t("setting.mode.both");
+  function ctrlModeLabel(cm) {
+    return cm === "gamepad" ? t("mode.gamepad") : t("mode.remote_pc");
   }
 
   async function loadSessions(force = false) {
@@ -641,7 +939,7 @@
       const online = new Set(j.online || []);
       const list = (j.sessions || []).sort((a, b) => a.number - b.number);
       const sig = JSON.stringify({
-        l: list.map((s) => [s.id, s.number, s.mode, s.permission, Boolean(s.direct_connect), s.status, s.last_action_at, online.has(s.id)]),
+        l: list.map((s) => [s.id, s.number, s.player, s.controller_mode, s.permission, Boolean(s.direct_connect), s.status, s.last_action_at, online.has(s.id)]),
       });
       if (!force && sig === lastSessionsSig) return;
       lastSessionsSig = sig;
@@ -662,6 +960,12 @@
         const cNum = document.createElement("div");
         cNum.textContent = `#${s.number}`;
 
+        const cPlayer = document.createElement("div");
+        const playerBadge = document.createElement("span");
+        playerBadge.className = "badge mode";
+        playerBadge.textContent = s.player || `P${s.number}`;
+        cPlayer.appendChild(playerBadge);
+
         const cCode = document.createElement("div");
         const codeBtn = document.createElement("button");
         codeBtn.type = "button";
@@ -672,10 +976,15 @@
         cCode.appendChild(codeBtn);
 
         const cMode = document.createElement("div");
-        const modeBadge = document.createElement("span");
-        modeBadge.className = "badge mode";
-        modeBadge.textContent = modeLabel(s.mode);
-        cMode.appendChild(modeBadge);
+        const cm = s.controller_mode === "gamepad" ? "gamepad" : "remote";
+        const modeBtn = document.createElement("button");
+        modeBtn.type = "button";
+        modeBtn.className = "btn ghost btn-sm";
+        modeBtn.textContent = ctrlModeLabel(cm);
+        modeBtn.dataset.action = "ctrl_mode";
+        modeBtn.dataset.sid = s.id;
+        modeBtn.dataset.mode = cm === "gamepad" ? "remote" : "gamepad";
+        cMode.appendChild(modeBtn);
 
         const cStatus = document.createElement("div");
         const stBadge = document.createElement("span");
@@ -731,7 +1040,7 @@
         btnDel.dataset.sid = s.id;
         cDel.appendChild(btnDel);
 
-        row.append(cNum, cCode, cMode, cStatus, cLast, cPerm, cDirect, cDisc, cDel);
+        row.append(cNum, cPlayer, cCode, cMode, cStatus, cLast, cPerm, cDirect, cDisc, cDel);
         body.appendChild(row);
       }
     } catch {}
@@ -758,7 +1067,7 @@
   $("sessBody").addEventListener("click", async (e) => {
     const btn = e.target.closest("button[data-action]");
     if (!btn) return;
-    const { action, sid, perm, slug } = btn.dataset;
+    const { action, sid, perm, slug, mode } = btn.dataset;
     if (action === "copy_link") {
       if (!slug) return;
       const link = `${baseUrl()}/d/${slug}`;
@@ -775,6 +1084,9 @@
       if (action === "perm") {
         await api(`/api/sessions/${encodeURIComponent(sid)}/permission?permission=${encodeURIComponent(perm)}`, { method: "POST" });
         showToast(t("msg.perm_changed"), "ok");
+      } else if (action === "ctrl_mode") {
+        await api(`/api/sessions/${encodeURIComponent(sid)}/controller_mode?mode=${encodeURIComponent(mode)}`, { method: "POST" });
+        showToast(t("msg.mode_changed"), "ok");
       } else if (action === "delete") {
         await api(`/api/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
         showToast(t("session.deleted"), "ok");
@@ -790,13 +1102,55 @@
   $("btnRefreshPending").onclick = loadPending;
   $("btnRefreshSessions").onclick = loadSessions;
 
+  function showExtensionNotification(title, message) {
+    try {
+      if (chrome && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage({ type: "notify", title, message });
+      }
+    } catch {}
+  }
+
+  async function pollNotifications() {
+    try {
+      const after = lastNotifId === null ? 0 : lastNotifId;
+      const j = await api(`/api/notifications?after=${after}`);
+      const latest = typeof j.latest_id === "number" ? j.latest_id : after;
+      // Lần đầu mở bảng điều khiển chỉ đồng bộ mốc ID, không bắn lại thông báo cũ.
+      if (lastNotifId === null) {
+        lastNotifId = latest;
+        return;
+      }
+      const items = j.notifications || [];
+      for (const n of items) {
+        if (n.id > lastNotifId) lastNotifId = n.id;
+        if (n.kind === "direct_login") {
+          const modeLabel = n.conn_type === "remote" ? t("session.type.remote") : t("session.type.local");
+          const title = t("notify.direct_login_title", { number: n.number });
+          const msg = t("notify.direct_login", {
+            code: n.device_code || "",
+            mode: modeLabel,
+          });
+          showExtensionNotification(title, msg);
+        }
+      }
+      if (latest > lastNotifId) lastNotifId = latest;
+    } catch {}
+  }
+
   async function pollTick() {
     if (document.hidden || pollBusy) return;
     pollBusy = true;
     try {
+      const wasOnline = hostOnline;
       await checkHost();
       if (hostOnline) {
-        await Promise.all([loadPending(), loadSessions()]);
+        if (!wasOnline) {
+          await loadI18n();
+          await loadConfig();
+          await Promise.all([loadDrivers(), loadNetworkStatus(), loadPending(true), loadSessions(true), pollNotifications()]);
+        } else {
+          await Promise.all([loadPending(), loadSessions(), pollNotifications(), loadDrivers()]);
+        }
       }
     } finally {
       pollBusy = false;
@@ -813,11 +1167,16 @@
   loadI18n();
   checkHost().then(() => {
     if (hostOnline) {
+      loadI18n();
       loadConfig();
+      loadDrivers();
+      loadNetworkStatus();
       loadPending(true);
       loadSessions(true);
+      pollNotifications();
     }
   });
   clearInterval(pollTimer);
   pollTimer = setInterval(pollTick, 3000);
+  setInterval(tickPendingCountdowns, 1000);
 })();

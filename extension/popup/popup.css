@@ -96,6 +96,7 @@ body {
   color: var(--chu-phu);
   font-size: var(--co-noi-dung);
   line-height: 1.4;
+  text-align: center;
   transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 .status-box.ok { border-color: rgba(34, 197, 94, 0.35); color: var(--trang-thai-ok); }
@@ -118,7 +119,7 @@ body {
 }
 .hidden { display: none !important; }
 @media (hover: hover) and (pointer: fine) {
-  .btn:hover:not(:disabled) { transform: translateY(-1px); }
+  .btn:hover:not(:disabled) { filter: brightness(1.06); }
 }
 .btn:active:not(:disabled) { transform: scale(0.98); }
 .btn:disabled { opacity: 0.6; cursor: not-allowed; }

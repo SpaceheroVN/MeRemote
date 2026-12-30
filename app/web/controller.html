@@ -7,10 +7,11 @@
 <title>MeRemote</title>
 <link rel="stylesheet" href="css/controller.css">
 </head>
-<body data-theme="dark" data-lang="vi">
+<body data-theme="auto" data-lang="auto">
+<div id="viewport" class="viewport">
 <!-- Nền luồng màn hình máy tính toàn màn hình -->
 <div class="stage" id="stage">
-  <img id="screenView" class="screen-img" alt="MeRemote" draggable="false">
+  <canvas id="screenView" class="screen-img" width="1280" height="720"></canvas>
   <div id="screenPlaceholder" class="screen-placeholder">
     <img src="/icon.png" alt="MeRemote" class="ph-logo">
     <div id="statusBadge" class="status-pill" data-i18n="msg.scan_qr">Quét mã QR để bắt đầu</div>
@@ -110,6 +111,7 @@
     <div id="emuRows" class="emu-rows kb-61"></div>
   </div>
 </div>
+</div><!-- /#viewport -->
 
 <!-- Ngăn kéo cài đặt (mở từ nút 3 gạch ngang) -->
 <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
@@ -177,6 +179,34 @@
         </div>
       </div>
       <button type="button" class="btn secondary full" id="btnFullscreen" data-i18n="btn.fullscreen">Toàn màn hình</button>
+    </div>
+
+    <!-- Âm thanh máy tính -->
+    <div class="drawer-group">
+      <div class="group-title" data-i18n="ctrl.audio">Âm thanh</div>
+      <label class="toggle-row">
+        <span data-i18n="ctrl.audio_stream">Nghe âm thanh máy tính</span>
+        <span class="toggle">
+          <input type="checkbox" id="chkAudio">
+          <span class="toggle-slider"></span>
+        </span>
+      </label>
+      <div class="msg" id="audioStatus" data-i18n="ctrl.audio_off">Đang tắt</div>
+      <div class="field-row">
+        <label for="selAudioQuality" data-i18n="ctrl.audio_quality">Chất lượng âm thanh</label>
+        <select id="selAudioQuality" class="dn-native-select">
+          <option value="24000:1" data-i18n="ctrl.audio_low">Tiết kiệm 24 kHz mono</option>
+          <option value="32000:2" data-i18n="ctrl.audio_med" selected>Cân bằng 32 kHz stereo</option>
+          <option value="48000:2" data-i18n="ctrl.audio_high">Cao 48 kHz stereo</option>
+        </select>
+      </div>
+      <div class="slider-row">
+        <div class="slider-head">
+          <span data-i18n="ctrl.audio_volume">Âm lượng</span>
+          <strong id="lblAudioVol">100%</strong>
+        </div>
+        <input type="range" id="rangeAudioVol" min="0" max="100" value="100">
+      </div>
     </div>
 
     <!-- Cài đặt nút bấm -->
@@ -274,6 +304,19 @@
     <div class="pending-number" id="pendingNumber">--</div>
     <div class="pending-code" id="pendingCode">--</div>
     <div class="msg" id="pendingMsg" data-i18n="pending.waiting">Đang chờ chủ máy xác nhận kết nối</div>
+  </div>
+</div>
+
+<!-- Màn hình mất kết nối -->
+<div id="disconnectOverlay" class="pending-overlay hidden">
+  <div class="pending-card disconnect-card">
+    <img src="/icon.png" alt="MeRemote" class="dc-logo">
+    <div class="dc-title" data-i18n="status.disconnected">Đã ngắt kết nối</div>
+    <div class="msg" id="disconnectMsg" data-i18n="msg.disconnected_desc">Kết nối tới máy tính đã kết thúc hoặc bị gián đoạn</div>
+    <div class="dc-actions">
+      <button type="button" class="btn primary full" id="btnReconnect" data-i18n="btn.reconnect">Kết nối lại</button>
+      <button type="button" class="btn secondary full hidden" id="btnExitFullscreen" data-i18n="btn.exit_fullscreen">Thoát toàn màn hình</button>
+    </div>
   </div>
 </div>
 

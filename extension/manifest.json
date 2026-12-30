@@ -3,7 +3,7 @@
   "name": "MeRemote",
   "version": "0.0.1",
   "description": "Điều khiển máy tính và tay cầm ảo qua trình duyệt.",
-  "permissions": ["nativeMessaging"],
+  "permissions": ["nativeMessaging", "notifications"],
   "host_permissions": ["http://localhost/*", "http://127.0.0.1/*"],
   "action": {
     "default_popup": "popup/popup.html",

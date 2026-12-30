@@ -5,20 +5,30 @@
   const urlSlot = qs.get("slot") || "p1";
   const devId = qs.get("device_id") || "";
   const devSecret = qs.get("device_secret") || "";
+  let joinGrant = qs.get("grant") || "";
 
   const WS_PROTO = location.protocol === "https:" ? "wss:" : "ws:";
   const BASE = location.origin;
   const $ = (id) => document.getElementById(id);
 
   let langPref = localStorage.getItem("mr_lang") || "auto";
-  let themePref = localStorage.getItem("mr_theme") || "dark";
+  let themePref = localStorage.getItem("mr_theme") || "auto";
   let lang = "vi";
   let strings = {};
   let hostConfig = { allows_gamepad: true, allows_remote_input: true, fps: 60, jpeg_quality: 90, stream_scale: 100 };
 
-  let slot = urlSlot === "p2" ? "p2" : "p1";
+  let slot = ["p1", "p2", "p3", "p4"].includes(urlSlot) ? urlSlot : "p1";
+  let playerLabel = slot.toUpperCase();
   let controlWs = null;
   let screenWs = null;
+  let audioWs = null;
+  let audioCtx = null;
+  let audioGain = null;
+  let nextAudioTime = 0;
+  let audioEnabled = false;
+  let audioQuality = localStorage.getItem("mr_audio_quality") || "32000:2";
+  let audioVol = parseInt(localStorage.getItem("mr_audio_vol") || "100", 10);
+  if (Number.isNaN(audioVol)) audioVol = 100;
   let lastFrameUrl = null;
   let deviceId = devId || null;
   let deviceSecret = devSecret || null;
@@ -200,8 +210,9 @@
   function updateDrawerMeta() {
     const typeText = connType === "remote" ? t("session.type.remote") : t("session.type.local");
     const numText = sessionNumber ? ` #${sessionNumber}` : "";
-    const codeText = deviceCode ? ` • ${deviceCode}` : "";
-    $("drawerMeta").textContent = `${typeText}${numText}${codeText}`;
+    const pText = playerLabel ? ` · ${playerLabel}` : "";
+    const codeText = deviceCode ? ` · ${deviceCode}` : "";
+    $("drawerMeta").textContent = `${typeText}${numText}${pText}${codeText}`;
   }
 
   function updateViewOnly() {
@@ -290,15 +301,37 @@
   function sendCombo(keys) { sendControl({ action: "key_combo", keys }); }
   function sendType(text) { if (text) sendControl({ action: "type_text", text }); }
 
+  function updateExitFullscreenBtn() {
+    $("btnExitFullscreen").classList.toggle("hidden", !document.fullscreenElement);
+  }
+
+  function showDisconnectOverlay(message) {
+    $("disconnectMsg").textContent = message || t("msg.disconnected_desc");
+    updateExitFullscreenBtn();
+    $("disconnectOverlay").classList.remove("hidden");
+  }
+
+  function hideDisconnectOverlay() {
+    $("disconnectOverlay").classList.add("hidden");
+  }
+
   // ---------------- Connect Control WS ----------------
   function connect() {
     if (!devId || !devSecret) {
       setStatus(t("msg.scan_qr"), false);
       return;
     }
-    const url = `${WS_PROTO}//${location.host}/ws/device?device_id=${encodeURIComponent(devId)}&device_secret=${encodeURIComponent(devSecret)}`;
+    const grantParam = joinGrant ? `&grant=${encodeURIComponent(joinGrant)}` : "";
+    const url = `${WS_PROTO}//${location.host}/ws/device?device_id=${encodeURIComponent(devId)}&device_secret=${encodeURIComponent(devSecret)}${grantParam}`;
+    joinGrant = "";
+    if (qs.has("grant")) {
+      qs.delete("grant");
+      const clean = qs.toString();
+      history.replaceState(null, "", location.pathname + (clean ? "?" + clean : ""));
+    }
 
     if (controlWs) { try { controlWs.close(); } catch {} }
+    hideDisconnectOverlay();
     setStatus(t("status.connecting"), false);
     controlWs = new WebSocket(url);
 
@@ -312,6 +345,15 @@
         deviceCode = m.device_code || "";
         sessionId = m.session_id;
         sessionNumber = m.number;
+        if (m.player) playerLabel = m.player;
+        if (m.player_slot) {
+          const nextSlot = `p${Math.min(4, Math.max(1, Number(m.player_slot)))}`;
+          if (nextSlot !== slot) {
+            slot = nextSlot;
+            profile = loadProfile();
+            renderKeyMap();
+          }
+        }
         connType = m.conn_type || connType;
         permission = m.permission || "full_control";
         localStorage.setItem("mr_device", JSON.stringify({
@@ -320,11 +362,25 @@
           reusable_url: m.reusable_url || "",
         }));
         $("pendingOverlay").classList.add("hidden");
+        hideDisconnectOverlay();
         setStatus(t("status.connected"), true);
         updateViewOnly();
         openScreen();
-        if (remoteModeParam || connType === "remote") setMode("remote");
-        else setMode(localStorage.getItem("mr_active_mode") || "gamepad");
+        const serverMode = m.controller_mode === "gamepad" ? "gamepad" : (m.controller_mode === "remote" ? "remote" : "");
+        if (serverMode) setMode(serverMode);
+        else if (remoteModeParam || connType === "remote") setMode("remote");
+        else setMode(localStorage.getItem("mr_active_mode") || "remote");
+      } else if (m.type === "mode_changed") {
+        if (m.controller_mode === "gamepad" || m.controller_mode === "remote") {
+          setMode(m.controller_mode);
+          showToast(t("msg.mode_changed"));
+        }
+      } else if (m.type === "waiting_approval") {
+        $("pendingNumber").textContent = "MeRemote";
+        $("pendingCode").textContent = "";
+        $("pendingMsg").textContent = t("pending.waiting");
+        $("pendingOverlay").classList.remove("hidden");
+        setStatus(t("status.waiting_approval"), false);
       } else if (m.type === "pending") {
         sessionId = m.session_id;
         sessionNumber = m.number;
@@ -340,9 +396,12 @@
       } else if (m.type === "rejected") {
         $("pendingOverlay").classList.add("hidden");
         setStatus(t("status.rejected"), false);
+        showDisconnectOverlay(t("status.rejected"));
       } else if (m.type === "error") {
         const key = "error." + m.message;
-        setStatus(strings[key] ? t(key) : t("error.generic", { message: m.message }), false);
+        const msg = strings[key] ? t(key) : t("error.generic", { message: m.message });
+        setStatus(msg, false);
+        showDisconnectOverlay(msg);
       }
     };
 
@@ -350,11 +409,16 @@
     controlWs.onclose = () => {
       controlWs = null;
       closeScreen();
+      closeAudio(false);
       setStatus(t("status.disconnected"), false);
+      showDisconnectOverlay(t("msg.disconnected_desc"));
     };
   }
 
-  // ---------------- Screen Stream (client-side quality/fps/scale) ----------------
+  // ---------------- Screen Stream (DXGI/JPEG -> GPU createImageBitmap Canvas) ----------------
+  const screenCanvas = $("screenView");
+  const screenCtx = screenCanvas.getContext("2d", { alpha: false, desynchronized: true });
+
   function closeScreen() {
     if (screenWs) {
       try { screenWs.close(); } catch {}
@@ -369,30 +433,48 @@
   let frameBusy = false;
   let queuedBlob = null;
 
-  function renderNextBlob() {
+  async function renderNextBlob() {
     if (frameBusy || !queuedBlob) return;
     const blob = queuedBlob;
     queuedBlob = null;
     frameBusy = true;
+
+    if (window.createImageBitmap && screenCtx) {
+      try {
+        const bmp = await createImageBitmap(blob);
+        if (screenCanvas.width !== bmp.width || screenCanvas.height !== bmp.height) {
+          screenCanvas.width = bmp.width;
+          screenCanvas.height = bmp.height;
+        }
+        screenCtx.drawImage(bmp, 0, 0);
+        bmp.close();
+        $("screenPlaceholder").classList.add("hidden");
+      } catch {}
+      frameBusy = false;
+      if (queuedBlob) renderNextBlob();
+      return;
+    }
+
+    // Fallback cho trình duyệt cũ không có createImageBitmap
     const nextUrl = URL.createObjectURL(blob);
-    const img = $("screenView");
+    const img = new Image();
     img.onload = () => {
+      if (screenCtx) {
+        if (screenCanvas.width !== img.naturalWidth || screenCanvas.height !== img.naturalHeight) {
+          screenCanvas.width = img.naturalWidth;
+          screenCanvas.height = img.naturalHeight;
+        }
+        screenCtx.drawImage(img, 0, 0);
+      }
       if (lastFrameUrl) URL.revokeObjectURL(lastFrameUrl);
       lastFrameUrl = nextUrl;
       $("screenPlaceholder").classList.add("hidden");
       frameBusy = false;
-      // Gửi ack 1 byte để host không nhồi quá nhiều frame vào bộ đệm TCP
-      if (screenWs && screenWs.readyState === WebSocket.OPEN) {
-        try { screenWs.send(new Uint8Array([1])); } catch {}
-      }
       if (queuedBlob) renderNextBlob();
     };
     img.onerror = () => {
       URL.revokeObjectURL(nextUrl);
       frameBusy = false;
-      if (screenWs && screenWs.readyState === WebSocket.OPEN) {
-        try { screenWs.send(new Uint8Array([1])); } catch {}
-      }
       if (queuedBlob) renderNextBlob();
     };
     img.src = nextUrl;
@@ -409,6 +491,10 @@
 
     screenWs.onmessage = (ev) => {
       if (typeof ev.data === "string") return;
+      // Gửi ack ngay khi nhận frame để encode / mạng / giải mã chạy song song với cửa sổ 2 frame
+      if (screenWs && screenWs.readyState === WebSocket.OPEN) {
+        try { screenWs.send(new Uint8Array([1])); } catch {}
+      }
       queuedBlob = ev.data;
       renderNextBlob();
     };
@@ -418,9 +504,131 @@
     };
   }
 
+  // ---------------- PC Audio Stream (WASAPI Loopback -> Web Audio API) ----------------
+  function setAudioStatus(text, kind = "") {
+    const el = $("audioStatus");
+    if (!el) return;
+    el.textContent = text;
+    el.className = "msg" + (kind ? " " + kind : "");
+  }
+
+  function ensureAudioCtx() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      audioCtx = new AC({ latencyHint: "interactive" });
+      audioGain = audioCtx.createGain();
+      audioGain.gain.value = Math.max(0, Math.min(1, audioVol / 100));
+      audioGain.connect(audioCtx.destination);
+    }
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function closeAudio(resetToggle = false) {
+    if (audioWs) {
+      try { audioWs.close(); } catch {}
+      audioWs = null;
+    }
+    nextAudioTime = 0;
+    if (resetToggle) {
+      audioEnabled = false;
+      const chk = $("chkAudio");
+      if (chk) chk.checked = false;
+    }
+    if (!audioEnabled) setAudioStatus(t("ctrl.audio_off"));
+  }
+
+  function openAudio() {
+    if (!audioEnabled || !sessionId || document.hidden) return;
+    if (hostConfig.audio_enabled === false) {
+      setAudioStatus(t("ctrl.audio_disabled_host"), "err");
+      closeAudio(true);
+      return;
+    }
+    const ctx = ensureAudioCtx();
+    if (!ctx) {
+      setAudioStatus(t("ctrl.audio_err"), "err");
+      return;
+    }
+    closeAudio(false);
+    const [rateStr, chStr] = audioQuality.split(":");
+    const reqRate = parseInt(rateStr, 10) || 32000;
+    const reqCh = parseInt(chStr, 10) || 2;
+    setAudioStatus(t("ctrl.audio_connecting"));
+
+    const url = `${WS_PROTO}//${location.host}/ws/audio?session_id=${encodeURIComponent(sessionId)}&rate=${reqRate}&ch=${reqCh}`;
+    const ws = new WebSocket(url);
+    ws.binaryType = "arraybuffer";
+    audioWs = ws;
+    nextAudioTime = 0;
+
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === "string") {
+        try {
+          const m = JSON.parse(ev.data);
+          if (m.type === "error" && m.message === "audio_disabled") {
+            setAudioStatus(t("ctrl.audio_disabled_host"), "err");
+            closeAudio(true);
+          }
+        } catch {}
+        return;
+      }
+      if (!audioCtx || !audioGain) return;
+      const buf = ev.data;
+      if (buf.byteLength <= 8) return;
+      const view = new DataView(buf);
+      const rate = view.getUint32(0, true);
+      const ch = Math.max(1, Math.min(2, view.getUint16(4, true)));
+      const pcmBytes = buf.byteLength - 8;
+      const totalSamples = Math.floor(pcmBytes / 2);
+      const frames = Math.floor(totalSamples / ch);
+      if (frames <= 0 || rate <= 0) return;
+
+      const audioBuf = audioCtx.createBuffer(ch, frames, rate);
+      const inv = 1 / 32768;
+      for (let c = 0; c < ch; c++) {
+        const chData = audioBuf.getChannelData(c);
+        for (let i = 0; i < frames; i++) {
+          chData[i] = view.getInt16(8 + (i * ch + c) * 2, true) * inv;
+        }
+      }
+
+      const src = audioCtx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(audioGain);
+
+      const now = audioCtx.currentTime;
+      // Giữ độ trễ ~40ms, tự bắt kịp nếu mạng giật > 180ms
+      if (nextAudioTime < now || nextAudioTime > now + 0.18) {
+        nextAudioTime = now + 0.04;
+      }
+      src.start(nextAudioTime);
+      nextAudioTime += audioBuf.duration;
+      setAudioStatus(t("ctrl.audio_live", { rate }), "ok");
+    };
+
+    ws.onerror = () => {
+      if (audioWs === ws) setAudioStatus(t("ctrl.audio_err"), "err");
+    };
+    ws.onclose = () => {
+      if (audioWs === ws) {
+        audioWs = null;
+        if (!audioEnabled) setAudioStatus(t("ctrl.audio_off"));
+      }
+    };
+  }
+
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) closeScreen();
-    else if (sessionId && controlWs && controlWs.readyState === WebSocket.OPEN) openScreen();
+    if (document.hidden) {
+      closeScreen();
+      closeAudio(false);
+    } else if (sessionId && controlWs && controlWs.readyState === WebSocket.OPEN) {
+      openScreen();
+      if (audioEnabled) openAudio();
+    }
   });
 
   // ---------------- Stream Orientation ----------------
@@ -428,8 +636,8 @@
     $("orientSeg").querySelectorAll(".seg-btn").forEach((b) => {
       b.classList.toggle("is-active", b.dataset.orient === orientPref);
     });
-    const stage = $("stage");
-    stage.classList.toggle("rot-landscape", orientPref === "landscape" && window.innerHeight > window.innerWidth);
+    const vp = $("viewport");
+    vp.classList.toggle("rot-landscape", orientPref === "landscape" && window.innerHeight > window.innerWidth);
     if (screen.orientation && screen.orientation.lock) {
       if (orientPref === "auto") {
         try { screen.orientation.unlock(); } catch {}
@@ -507,8 +715,8 @@
 
   function normPos(clientX, clientY) {
     const rect = screenImg.getBoundingClientRect();
-    const natW = screenImg.naturalWidth || rect.width || 1;
-    const natH = screenImg.naturalHeight || rect.height || 1;
+    const natW = screenImg.width || rect.width || 1;
+    const natH = screenImg.height || rect.height || 1;
     const imgRatio = natW / natH;
     const boxRatio = rect.width / Math.max(rect.height, 1);
     let drawW = rect.width;
@@ -529,6 +737,9 @@
 
   screenImg.addEventListener("pointerdown", (e) => {
     if (activeMode !== "remote") return;
+    if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === "function") {
+      document.activeElement.blur();
+    }
     e.preventDefault();
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -904,6 +1115,7 @@
     const tag = (e.target && e.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (activeMode !== "remote" || !controlWs || controlWs.readyState !== WebSocket.OPEN) return;
+    if (e.isComposing || e.key === "Process") return;
     // Ctrl+V / Cmd+V: chuyển nội dung clipboard của thiết bị điều khiển lên máy tính và dán
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") {
       if (navigator.clipboard && navigator.clipboard.readText) {
@@ -931,6 +1143,12 @@
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (activeMode !== "remote" || !controlWs || controlWs.readyState !== WebSocket.OPEN) return;
     sendKey(e.key, false);
+  });
+  window.addEventListener("compositionend", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (activeMode !== "remote" || !controlWs || controlWs.readyState !== WebSocket.OPEN) return;
+    if (e.data) sendType(e.data);
   });
 
   // ---------------- Gamepad Profile, Opacity, Scale, Drag Layout ----------------
@@ -1094,6 +1312,30 @@
   $("selClientQuality").onchange = updateClientStreamPrefs;
   $("selClientScale").onchange = updateClientStreamPrefs;
 
+  // Audio controls
+  $("selAudioQuality").value = audioQuality;
+  $("rangeAudioVol").value = String(audioVol);
+  $("lblAudioVol").textContent = `${audioVol}%`;
+  $("chkAudio").onchange = () => {
+    audioEnabled = $("chkAudio").checked;
+    if (audioEnabled) {
+      openAudio();
+    } else {
+      closeAudio(false);
+    }
+  };
+  $("selAudioQuality").onchange = () => {
+    audioQuality = $("selAudioQuality").value;
+    localStorage.setItem("mr_audio_quality", audioQuality);
+    if (audioEnabled) openAudio();
+  };
+  $("rangeAudioVol").oninput = () => {
+    audioVol = parseInt($("rangeAudioVol").value, 10) || 0;
+    localStorage.setItem("mr_audio_vol", String(audioVol));
+    $("lblAudioVol").textContent = `${audioVol}%`;
+    if (audioGain) audioGain.gain.value = Math.max(0, Math.min(1, audioVol / 100));
+  };
+
   $("chkVib").checked = vibEnabled;
   $("chkVib").onchange = () => {
     vibEnabled = $("chkVib").checked;
@@ -1188,13 +1430,25 @@
     loadFiles();
   };
 
-  // ---------------- Disconnect ----------------
+  document.addEventListener("fullscreenchange", updateExitFullscreenBtn);
+
+  // ---------------- Disconnect & Reconnect ----------------
   $("btnDisconnect").onclick = () => {
     sendControl({ action: "release_all" });
     closeScreen();
+    closeAudio(true);
     if (controlWs) { try { controlWs.close(); } catch {} controlWs = null; }
     closeDrawer();
     setStatus(t("status.disconnected"), false);
+    showDisconnectOverlay(t("msg.disconnected_desc"));
+  };
+  $("btnReconnect").onclick = () => {
+    connect();
+  };
+  $("btnExitFullscreen").onclick = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
   };
 
   // ---------------- Init ----------------

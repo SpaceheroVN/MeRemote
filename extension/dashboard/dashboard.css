@@ -64,7 +64,7 @@
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { height: 100%; margin: 0; }
+html, body { height: 100vh; margin: 0; overflow: hidden; }
 body {
   display: flex;
   flex-direction: column;
@@ -76,6 +76,10 @@ body {
 }
 
 header {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  flex-shrink: 0;
   min-height: 60px;
   display: flex;
   align-items: center;
@@ -116,11 +120,15 @@ header {
   box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.24);
 }
 
-/* Bố cục 4 bảng:
-   Hàng 1: Cài đặt | Thêm thiết bị | Chờ duyệt kết nối
-   Hàng 2: Phiên kết nối (trải đều dưới cả 3 bảng trên!) */
+/* Bố cục 5 bảng:
+   Cột trái trên: Thêm thiết bị | Chờ duyệt kết nối
+   Cột trái dưới: Driver tay cầm & Mạng (LAN ảo / cổng mở)
+   Cột phải (cao bằng cả 2 hàng trái): Cài đặt
+   Hàng dưới cùng: Phiên kết nối (toàn chiều rộng) */
 .board {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   padding: 18px 20px;
   display: grid;
   gap: 16px;
@@ -129,23 +137,28 @@ header {
     "settings"
     "pair"
     "pending"
+    "drivers"
     "sessions";
   align-items: stretch;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
 }
 @media (min-width: 760px) and (max-width: 1119px) {
   .board {
     grid-template-columns: 1fr 1fr;
     grid-template-areas:
-      "settings settings"
       "pair pending"
+      "drivers drivers"
+      "settings settings"
       "sessions sessions";
   }
 }
 @media (min-width: 1120px) {
   .board {
-    grid-template-columns: minmax(360px, 1.15fr) minmax(300px, 0.95fr) minmax(290px, 0.9fr);
+    grid-template-columns: minmax(300px, 0.98fr) minmax(280px, 0.92fr) minmax(360px, 1.12fr);
     grid-template-areas:
-      "settings pair pending"
+      "pair pending settings"
+      "drivers drivers settings"
       "sessions sessions sessions";
     align-content: start;
   }
@@ -154,6 +167,7 @@ header {
 .panel-settings { grid-area: settings; }
 .panel-pair { grid-area: pair; }
 .panel-pending { grid-area: pending; }
+.panel-drivers { grid-area: drivers; }
 .panel-sessions { grid-area: sessions; }
 
 .panel {
@@ -226,6 +240,32 @@ h2 {
   cursor: pointer;
 }
 .toggle-title { font-size: var(--co-noi-dung); font-weight: 500; color: var(--chu-chinh); }
+
+.settings-split-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: stretch;
+}
+@media (max-width: 520px) {
+  .settings-split-row {
+    grid-template-columns: 1fr;
+  }
+}
+.audio-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+.audio-label {
+  font-size: var(--co-noi-dung);
+  font-weight: 500;
+  color: var(--chu-phu);
+  white-space: nowrap;
+}
+.audio-card:hover .audio-label { color: var(--chu-chinh); }
 
 .toggle { position: relative; display: inline-flex; align-items: center; cursor: pointer; flex-shrink: 0; }
 .toggle input { display: none; }
@@ -377,7 +417,7 @@ input[type="text"]:focus {
   transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.15s ease, box-shadow 0.2s ease, opacity 0.18s ease;
 }
 @media (hover: hover) and (pointer: fine) {
-  .btn:hover:not(:disabled) { transform: translateY(-1px); }
+  .btn:hover:not(:disabled) { filter: brightness(1.06); }
 }
 .btn:active:not(:disabled) { transform: scale(0.97); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -393,24 +433,149 @@ input[type="text"]:focus {
 .btn.danger:hover:not(:disabled) { background: var(--trang-thai-loi); color: #fff; border-color: var(--trang-thai-loi); }
 .btn[data-loading="true"] { opacity: 0.7; pointer-events: none; }
 
-.panel-/* Subtle scrollbar for tables and menus */
-.sess-table::-webkit-scrollbar,
-.dn-dropdown-menu::-webkit-scrollbar { width: 7px; height: 7px; }
-.sess-table::-webkit-scrollbar-track,
-.dn-dropdown-menu::-webkit-scrollbar-track { background: transparent; }
-.sess-table::-webkit-scrollbar-thumb,
-.dn-dropdown-menu::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.28);
-  border-radius: 999px;
+.panel-settings.is-dirty {
+  border-color: var(--vien-manh);
 }
-.sess-table::-webkit-scrollbar-thumb:hover,
-.dn-dropdown-menu::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.5); }
-
-footer { margin-top: auto; display: flex; flex-direction: column; gap: 6px; }
+.panel-head-status { margin-left: auto; text-align: right; white-space: nowrap; }
+.panel-head-action { margin-left: auto; }
+.panel-footer { margin-top: auto; display: flex; flex-direction: column; gap: 6px; }
 .msg { font-size: var(--co-noi-dung); color: var(--chu-mo); margin: 0; }
 .msg.ok { color: var(--trang-thai-ok); }
 .msg.err { color: var(--trang-thai-loi); }
 .hidden { display: none !important; }
+
+/* Virtual LAN note under QR */
+.vlan-note {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--nhan-nhat);
+  border: 1px solid var(--vien-manh);
+  color: var(--chu-chinh);
+  font-size: var(--co-noi-dung);
+  line-height: 1.45;
+  text-align: left;
+}
+.inline-link {
+  color: var(--nhan-chinh);
+  font-weight: 600;
+  text-decoration: underline;
+  margin-left: 4px;
+}
+
+/* Drivers & Network Panel - clean table-like rows */
+.driver-grid {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--vien);
+  border-radius: 12px;
+  background: var(--nen-phu);
+  overflow: hidden;
+}
+.driver-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.05fr) minmax(0, 1.85fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--vien);
+  transition: background-color 0.15s ease;
+}
+.driver-row:last-child {
+  border-bottom: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .driver-row:hover {
+    background: var(--nen-hover);
+  }
+}
+@media (max-width: 759px) {
+  .driver-row {
+    grid-template-columns: 1fr auto;
+    gap: 6px 10px;
+  }
+  .driver-note {
+    grid-column: 1 / -1;
+    order: 2;
+  }
+  .driver-status {
+    order: 3;
+    justify-self: start;
+  }
+  .driver-actions {
+    order: 4;
+  }
+}
+.driver-name {
+  font-size: var(--co-noi-dung);
+  font-weight: 700;
+  color: var(--chu-chinh);
+  white-space: nowrap;
+}
+.driver-note {
+  font-size: var(--co-noi-dung);
+  color: var(--chu-mo);
+  line-height: 1.35;
+}
+.driver-status {
+  justify-self: end;
+}
+.driver-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 82px;
+}
+.driver-empty {
+  padding: 14px;
+  font-size: var(--co-noi-dung);
+  color: var(--chu-mo);
+}
+.net-status-box {
+  margin-top: 2px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--nen-phu);
+  border: 1px solid var(--vien);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.net-status-box.is-warn {
+  background: rgba(148, 163, 184, 0.08);
+  border-color: rgba(148, 163, 184, 0.28);
+}
+.net-status-box.is-ok {
+  background: rgba(34, 197, 94, 0.09);
+  border-color: rgba(34, 197, 94, 0.32);
+}
+.net-status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.net-status-title {
+  font-size: var(--co-noi-dung);
+  font-weight: 700;
+  color: var(--chu-chinh);
+}
+.net-meta-list {
+  font-size: var(--co-noi-dung);
+  color: var(--chu-phu);
+}
+.net-status-msg {
+  font-size: var(--co-noi-dung);
+  color: var(--chu-mo);
+  line-height: 1.45;
+}
+.net-status-box.is-warn .net-status-msg {
+  color: var(--chu-phu);
+}
+.badge.neutral {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--chu-mo);
+}
 
 /* QR + 30s rotating 6-digit code */
 .qr-area {
@@ -449,7 +614,7 @@ footer { margin-top: auto; display: flex; flex-direction: column; gap: 6px; }
 }
 .label-muted { color: var(--chu-mo); font-size: var(--co-noi-dung); }
 .code-badge {
-  font-size: 20px;
+  font-size: var(--co-tieu-de);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   letter-spacing: 6px;
@@ -482,7 +647,18 @@ footer { margin-top: auto; display: flex; flex-direction: column; gap: 6px; }
 }
 
 /* Pending cards */
-.pending-grid { display: flex; flex-direction: column; gap: 10px; flex: 1; }
+.pending-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  max-height: 410px;
+  overflow-y: auto;
+  padding: 4px 4px 4px 2px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+}
 .pending-card {
   background: var(--nen-phu);
   border: 1px solid var(--vien);
@@ -491,33 +667,42 @@ footer { margin-top: auto; display: flex; flex-direction: column; gap: 6px; }
   display: flex;
   flex-direction: column;
   gap: 8px;
-  transition: border-color 0.2s ease, transform 0.18s ease;
+  transition: border-color 0.2s ease, background-color 0.18s ease;
 }
-.pending-card:hover { border-color: var(--vien-manh); transform: translateY(-1px); }
+@media (hover: hover) and (pointer: fine) {
+  .pending-card:hover { border-color: var(--vien-manh); background: var(--nen-hover); }
+}
 .pending-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .pending-number { font-size: var(--co-de-muc); font-weight: 700; color: var(--nhan-chinh); }
 .pending-actions { display: flex; gap: 8px; }
 .pending-actions .btn { flex: 1; }
 
-/* Sessions table - full width, crisp alignment, no ugly scrollbar on desktop */
+/* Sessions table - full width, crisp alignment, caps at 8 rows with scrollbar */
 .sess-table {
   width: 100%;
+  max-height: 472px;
   overflow-x: auto;
+  overflow-y: auto;
   border: 1px solid var(--vien);
   border-radius: 10px;
   background: var(--nen-phu);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
 }
 .sess-head,
 .sess-row {
   display: grid;
-  grid-template-columns: 64px minmax(118px, 0.9fr) minmax(168px, 1.15fr) minmax(110px, 0.8fr) minmax(105px, 0.78fr) minmax(108px, 0.8fr) minmax(128px, 0.9fr) 114px 66px;
+  grid-template-columns: 58px 66px minmax(112px, 0.85fr) minmax(134px, 0.95fr) minmax(106px, 0.78fr) minmax(100px, 0.74fr) minmax(106px, 0.78fr) minmax(122px, 0.86fr) 114px 66px;
   align-items: center;
   gap: 12px;
   padding: 11px 16px;
   font-size: var(--co-noi-dung);
-  min-width: 1020px;
+  min-width: 1060px;
 }
 .sess-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   font-weight: 600;
   color: var(--chu-mo);
   border-bottom: 1px solid var(--vien);
@@ -611,26 +796,6 @@ footer { margin-top: auto; display: flex; flex-direction: column; gap: 6px; }
   gap: 8px;
 }
 
-/* Tooltip */
-.floating-tip {
-  position: fixed;
-  z-index: 10000;
-  max-width: 280px;
-  padding: 8px 12px;
-  background: var(--nen-the);
-  border: 1px solid var(--vien-manh);
-  border-radius: 10px;
-  box-shadow: var(--bong-noi);
-  color: var(--chu-chinh);
-  font-size: var(--co-noi-dung);
-  line-height: 1.4;
-  pointer-events: none;
-  opacity: 0;
-  transform: translateY(4px);
-  transition: opacity 0.16s ease, transform 0.16s ease;
-}
-.floating-tip.visible { opacity: 1; transform: translateY(0); }
-
 /* Toast */
 .toast {
   position: fixed;
@@ -653,25 +818,43 @@ footer { margin-top: auto; display: flex; flex-direction: column; gap: 6px; }
 .toast.ok { border-color: rgba(34, 197, 94, 0.45); color: var(--trang-thai-ok); }
 .toast.err { border-color: rgba(239, 68, 68, 0.45); color: var(--trang-thai-loi); }
 
-/* Subtle scrollbar for tables and menus */
+/* Subtle scrollbar for main board, pending list, tables and menus */
+.board::-webkit-scrollbar,
+.pending-grid::-webkit-scrollbar,
 .sess-table::-webkit-scrollbar,
 .dn-dropdown-menu::-webkit-scrollbar { width: 7px; height: 7px; }
+.board::-webkit-scrollbar-track,
+.pending-grid::-webkit-scrollbar-track,
 .sess-table::-webkit-scrollbar-track,
 .dn-dropdown-menu::-webkit-scrollbar-track { background: transparent; }
+.board::-webkit-scrollbar-thumb,
+.pending-grid::-webkit-scrollbar-thumb,
 .sess-table::-webkit-scrollbar-thumb,
 .dn-dropdown-menu::-webkit-scrollbar-thumb {
   background: rgba(148, 163, 184, 0.28);
   border-radius: 999px;
 }
-.sess-table::-webkit-scrollbar-thumb:hover,
-.dn-dropdown-menu::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.5); }
+@media (hover: hover) and (pointer: fine) {
+  .board::-webkit-scrollbar-thumb:hover,
+  .pending-grid::-webkit-scrollbar-thumb:hover,
+  .sess-table::-webkit-scrollbar-thumb:hover,
+  .dn-dropdown-menu::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.5); }
+}
 
 footer {
-  padding: 12px 20px;
+  position: sticky;
+  bottom: 0;
+  z-index: 100;
+  flex-shrink: 0;
+  width: 100%;
+  padding: 11px 20px;
+  background: var(--nen-the);
   border-top: 1px solid var(--vien);
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   color: var(--chu-mo);
   font-size: var(--co-noi-dung);
 }

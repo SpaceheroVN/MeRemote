@@ -10,6 +10,9 @@
 //! - `win_input`:   Win32 FFI (SendInput, clipboard Unicode, chụp màn hình JPEG).
 
 mod api;
+mod audio;
+mod drivers;
+mod dxgi_capture;
 mod files;
 mod native_host;
 mod pages;
@@ -138,6 +141,10 @@ fn build_router(state: SharedState, web_dir: PathBuf) -> Router {
         .route("/icon.png", get(api::get_icon))
         .route("/api/ip", get(api::get_ip))
         .route("/api/i18n", get(api::get_i18n))
+        .route("/api/notifications", get(api::api_get_notifications))
+        .route("/api/drivers", get(api::api_get_drivers))
+        .route("/api/network/status", get(api::api_get_network_status))
+        .route("/api/stream/info", get(api::api_get_stream_info))
         .route("/api/host/shutdown", post(api::shutdown_host))
         // Cấu hình máy chủ
         .route("/api/config", get(api::get_config).post(api::set_config))
@@ -176,6 +183,10 @@ fn build_router(state: SharedState, web_dir: PathBuf) -> Router {
             "/api/sessions/:sid/direct_connect",
             post(api::set_session_direct_connect),
         )
+        .route(
+            "/api/sessions/:sid/controller_mode",
+            post(api::set_session_controller_mode),
+        )
         // Trang ghép nối & liên kết thiết bị tái sử dụng
         .route("/join/:slug", get(api::join_page))
         .route("/meremote/:slug", get(api::join_page))
@@ -184,6 +195,7 @@ fn build_router(state: SharedState, web_dir: PathBuf) -> Router {
         .route("/ws/join", get(ws::ws_join_upgrade))
         .route("/ws/device", get(ws::ws_device_upgrade))
         .route("/ws/screen", get(ws::ws_screen_upgrade))
+        .route("/ws/audio", get(ws::ws_audio_upgrade))
         // Giao diện điều khiển web
         .nest_service("/web", ServeDir::new(web_dir))
         .layer(CorsLayer::permissive())

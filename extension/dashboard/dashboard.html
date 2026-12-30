@@ -23,14 +23,15 @@
 </header>
 
 <main class="board">
-  <!-- HÀNG 1: CÀI ĐẶT | THÊM THIẾT BỊ | CHỜ DUYỆT KẾT NỐI -->
-  <section class="panel panel-settings">
+  <!-- CỘT PHẢI: CÀI ĐẶT | CỘT TRÁI TRÊN: THÊM THIẾT BỊ & CHỜ DUYỆT | CỘT TRÁI DƯỚI: DRIVER & MẠNG -->
+  <section class="panel panel-settings" id="panelSettings">
     <div class="panel-head">
       <h2 data-i18n="setting.title">Cài đặt</h2>
+      <span class="badge online panel-head-status hidden" id="cfgStatus"></span>
     </div>
 
     <div class="settings-grid">
-      <div class="field-card has-tip" data-i18n-tip="setting.language.desc">
+      <div class="field-card">
         <label for="selLang" data-i18n="setting.language">Ngôn ngữ</label>
         <select id="selLang" class="dn-native-select">
           <option value="auto" data-i18n="lang.auto">Tự động</option>
@@ -39,7 +40,7 @@
         </select>
       </div>
 
-      <div class="field-card has-tip" data-i18n-tip="setting.theme.desc">
+      <div class="field-card">
         <label for="selTheme" data-i18n="setting.theme">Chủ đề giao diện</label>
         <select id="selTheme" class="dn-native-select">
           <option value="auto" data-i18n="theme.auto">Tự động</option>
@@ -48,7 +49,7 @@
         </select>
       </div>
 
-      <div class="field-card has-tip span-2" data-i18n-tip="setting.mode.desc">
+      <div class="field-card span-2">
         <label for="selMode" data-i18n="setting.mode">Chế độ hoạt động</label>
         <select id="selMode" class="dn-native-select">
           <option value="both" data-i18n="setting.mode.both">Tay cầm / Điều khiển PC</option>
@@ -57,7 +58,7 @@
         </select>
       </div>
 
-      <div class="field-card has-tip span-2" data-i18n-tip="setting.permission.desc">
+      <div class="field-card span-2">
         <label for="selPerm" data-i18n="setting.permission">Quyền thao tác mặc định</label>
         <select id="selPerm" class="dn-native-select">
           <option value="full_control" data-i18n="setting.permission.full_control">Toàn quyền</option>
@@ -65,7 +66,7 @@
         </select>
       </div>
 
-      <div class="field-card has-tip" data-i18n-tip="setting.fps.desc">
+      <div class="field-card">
         <label for="selFps" data-i18n="setting.fps">Tốc độ khung hình</label>
         <select id="selFps" class="dn-native-select">
           <option value="15">15</option>
@@ -75,7 +76,7 @@
         </select>
       </div>
 
-      <div class="field-card has-tip" data-i18n-tip="setting.jpeg_quality.desc">
+      <div class="field-card">
         <label for="selQuality" data-i18n="setting.jpeg_quality">Chất lượng hình ảnh</label>
         <select id="selQuality" class="dn-native-select">
           <option value="90" data-i18n="opt.best" selected>Tốt nhất</option>
@@ -85,38 +86,47 @@
         </select>
       </div>
 
-      <div class="field-card has-tip" data-i18n-tip="setting.scale.desc">
+      <div class="field-card">
         <label for="selScale" data-i18n="setting.scale">Tỷ lệ độ phân giải</label>
         <select id="selScale" class="dn-native-select">
           <option value="50">50%</option>
           <option value="75">75%</option>
-          <option value="100">100%</option>
+          <option value="100" selected>100%</option>
           <option value="125">125%</option>
         </select>
       </div>
 
-      <div class="field-card has-tip" data-i18n-tip="setting.ip_public.desc">
+      <div class="field-card">
         <label for="cfgIpPublic" data-i18n="setting.ip_public">Địa chỉ IP công khai</label>
         <input type="text" id="cfgIpPublic" data-i18n-placeholder="setting.ip_public.placeholder" placeholder="Để trống nếu dùng mạng nội bộ">
       </div>
 
-      <div class="field-card has-tip span-2" data-i18n-tip="setting.download_dir.desc">
-        <label for="cfgDownloadDir" data-i18n="setting.download_dir">Thư mục lưu tệp</label>
-        <div class="input-action-row">
-          <input type="text" id="cfgDownloadDir" data-i18n-placeholder="setting.download_dir.placeholder" placeholder="Documents\MeRemote">
-          <button type="button" class="btn secondary btn-sm" id="btnBrowseDir" data-i18n="btn.browse">Chọn</button>
+      <div class="settings-split-row span-2">
+        <div class="field-card">
+          <label for="cfgDownloadDir" data-i18n="setting.download_dir">Thư mục lưu tệp</label>
+          <div class="input-action-row">
+            <input type="text" id="cfgDownloadDir" data-i18n-placeholder="setting.download_dir.placeholder" placeholder="Documents\MeRemote">
+            <button type="button" class="btn secondary btn-sm" id="btnBrowseDir" data-i18n="btn.browse">Chọn</button>
+          </div>
         </div>
+
+        <label class="field-card audio-card">
+          <span class="audio-label" data-i18n="setting.audio">Âm thanh</span>
+          <span class="toggle">
+            <input type="checkbox" id="chkAudioEnabled" checked>
+            <span class="toggle-slider"></span>
+          </span>
+        </label>
       </div>
     </div>
 
     <div class="panel-footer">
       <button class="btn primary full" id="btnSaveCfg" data-i18n="setting.save">Lưu cài đặt</button>
-      <div class="msg" id="cfgStatus"></div>
     </div>
   </section>
 
   <!-- BẢNG 2: THÊM THIẾT BỊ -->
-  <section class="panel panel-pair">
+  <section class="panel panel-pair" id="panelPair">
     <div class="panel-head">
       <h2 data-i18n="pair.title">Thêm thiết bị</h2>
     </div>
@@ -136,10 +146,16 @@
           <input id="qrUrl" type="text" readonly>
           <button class="btn secondary btn-sm" id="btnCopyUrl" data-i18n="btn.copy">Sao chép</button>
         </div>
+        <div id="qrVlanNote" class="vlan-note hidden">
+          <span data-i18n="pair.vlan_note">Chơi tay cầm khác mạng LAN hoặc từ nước ngoài cần mạng LAN ảo, ví dụ tốt nhất là Radmin VPN:</span>
+          <a href="https://www.radmin-vpn.com/" target="_blank" rel="noopener noreferrer" class="inline-link">Radmin VPN</a>
+        </div>
         <div class="totp-box">
-          <span class="label-muted" data-i18n="pair.code6">Mã xác nhận 6 chữ số</span>
-          <strong class="code-badge" id="qrCode6">------</strong>
-          <div class="totp-bar"><div class="totp-fill" id="totpFill"></div></div>
+          <div id="totpOnly">
+            <span class="label-muted" data-i18n="pair.code6">Mã xác nhận 6 chữ số</span>
+            <strong class="code-badge" id="qrCode6">------</strong>
+            <div class="totp-bar"><div class="totp-fill" id="totpFill"></div></div>
+          </div>
           <div class="totp-meta">
             <span id="totpCountdown">Đổi mã sau 30 giây</span>
             <span class="count" id="qrCountdown">02:00</span>
@@ -150,16 +166,33 @@
   </section>
 
   <!-- BẢNG 3: CHỜ DUYỆT KẾT NỐI -->
-  <section class="panel panel-pending">
+  <section class="panel panel-pending" id="panelPending">
     <div class="panel-head">
       <h2 data-i18n="pending.title">Chờ duyệt kết nối</h2>
       <button class="btn ghost btn-sm" id="btnRefreshPending" data-i18n="btn.refresh">Làm mới</button>
     </div>
     <div id="pendingList" class="pending-grid"></div>
-    <div class="msg" data-i18n="pending.approve_desc">Chủ máy chấp nhận xong thiết bị kia mới hiện ô nhập mã 6 số</div>
+    <div class="msg" data-i18n="pending.approve_desc">Chủ máy nhấn chấp nhận để cho phép thiết bị kết nối</div>
   </section>
 
-  <!-- HÀNG 2: PHIÊN KẾT NỐI (DƯỚI CẢ 3 BẢNG TRÊN, TOÀN CHIỀU RỘNG) -->
+  <!-- DƯỚI THÊM THIẾT BỊ & CHỜ DUYỆT, BÊN TRÁI CÀI ĐẶT: DRIVER & KẾT NỐI MẠNG -->
+  <section class="panel panel-drivers" id="panelDrivers">
+    <div class="panel-head">
+      <h2 data-i18n="driver.title">Driver tay cầm và mạng</h2>
+      <span class="badge neutral" id="driverReadyBadge" data-i18n="driver.checking">Đang kiểm tra driver...</span>
+      <button class="btn ghost btn-sm panel-head-action" id="btnRefreshDrivers" data-i18n="btn.refresh">Làm mới</button>
+    </div>
+    <div id="driverList" class="driver-grid"></div>
+    <div class="net-status-box" id="netStatusBox">
+      <div class="net-status-head">
+        <span class="net-status-title" data-i18n="net.title">Kết nối mạng và LAN ảo</span>
+        <span class="net-meta-list" id="netMetaList"></span>
+      </div>
+      <div class="net-status-msg" id="netStatusMsg" data-i18n="net.checking">Đang kiểm tra kết nối mạng...</div>
+    </div>
+  </section>
+
+  <!-- HÀNG CUỐI: PHIÊN KẾT NỐI (TOÀN CHIỀU RỘNG) -->
   <section class="panel panel-sessions">
     <div class="panel-head">
       <h2 data-i18n="session.title">Phiên kết nối</h2>
@@ -168,6 +201,7 @@
     <div class="sess-table">
       <div class="sess-head">
         <div data-i18n="session.number">Phiên</div>
+        <div data-i18n="session.player">Player</div>
         <div data-i18n="session.device_code">Mã thiết bị</div>
         <div data-i18n="session.mode">Chế độ hoạt động</div>
         <div data-i18n="session.status">Trạng thái kết nối</div>
@@ -199,7 +233,6 @@
 </div>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
-<div id="floatingTip" class="floating-tip" role="tooltip"></div>
 
 <script src="../shared/i18n.js"></script>
 <script src="dashboard.js"></script>

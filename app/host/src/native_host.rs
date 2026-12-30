@@ -154,14 +154,28 @@ fn is_running(port: u16) -> bool {
     false
 }
 
-fn send_shutdown(port: u16) {
+fn send_shutdown(port: u16) -> bool {
     let addr = format!("127.0.0.1:{port}");
-    if let Ok(mut stream) = TcpStream::connect(&addr) {
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        let req = format!(
-            "POST /api/host/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-        );
-        let _ = stream.write_all(req.as_bytes());
+    let Ok(mut stream) = TcpStream::connect(&addr) else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let req = format!(
+        "POST /api/host/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let _ = stream.flush();
+    // Đọc phản hồi HTTP để đảm bảo máy chủ đã nhận đủ yêu cầu trước khi đóng socket.
+    let mut resp = [0u8; 512];
+    match stream.read(&mut resp) {
+        Ok(n) if n > 0 => {
+            let head = String::from_utf8_lossy(&resp[..n]);
+            head.contains(" 200 ")
+        }
+        _ => false,
     }
 }
 
@@ -207,8 +221,12 @@ pub fn run_native_host(port: u16) {
             }
         }
         "stop" => {
-            send_shutdown(port);
-            json!({ "ok": true, "status": "stopping" })
+            let stopped = send_shutdown(port);
+            if stopped {
+                json!({ "ok": true, "status": "stopping" })
+            } else {
+                json!({ "ok": false, "running": is_running(port), "error": "shutdown_failed" })
+            }
         }
         "status" => json!({ "ok": true, "running": is_running(port), "port": port }),
         _ => json!({ "ok": false, "error": "unknown_action" }),

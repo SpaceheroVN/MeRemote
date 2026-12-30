@@ -1,7 +1,7 @@
 //! Các HTTP REST API và trang HTML phục vụ bảng điều khiển, tiện ích và thiết bị khách.
 
 use crate::{
-    check_origin, files, pages, release_all_for,
+    check_origin, drivers, dxgi_capture, files, pages, release_all_for,
     state::{detect_lan_ip, AppStore, PairingTicket, LOCAL_PAIR_TTL, REMOTE_PAIR_TTL},
     win_input, SharedState,
 };
@@ -81,6 +81,7 @@ fn config_json(store: &AppStore) -> Value {
     let effective_dir = files::download_dir(&store.config.download_dir)
         .to_string_lossy()
         .to_string();
+    let drv = drivers::scan_drivers();
     json!({
         "mode": store.config.mode,
         "direct_connect": store.config.direct_connect,
@@ -93,9 +94,59 @@ fn config_json(store: &AppStore) -> Value {
         "theme": store.config.theme,
         "download_dir": store.config.download_dir,
         "effective_download_dir": effective_dir,
+        "audio_enabled": store.config.audio_enabled,
+        "gamepad_driver_ready": drv.gamepad_driver_ready,
+        "active_driver": drv.active_driver,
         "allows_gamepad": store.config.allows_gamepad(),
         "allows_remote_input": store.config.allows_remote_input(),
     })
+}
+
+pub async fn api_get_drivers(headers: HeaderMap) -> Response {
+    if let Err(r) = check_origin(&headers) {
+        return r;
+    }
+    let report = tokio::task::spawn_blocking(drivers::scan_drivers)
+        .await
+        .unwrap_or_else(|_| drivers::DriverReport {
+            gamepad_driver_ready: false,
+            active_driver: None,
+            has_custom_driver: false,
+            drivers: Vec::new(),
+        });
+    Json(report).into_response()
+}
+
+pub async fn api_get_network_status(State(st): State<SharedState>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_origin(&headers) {
+        return r;
+    }
+    let ip_public = st.store.lock().await.config.ip_public.clone();
+    let port = st.port;
+    let status = tokio::task::spawn_blocking(move || drivers::check_network_status(port, &ip_public))
+        .await
+        .unwrap_or_else(|_| drivers::NetworkStatus {
+            lan_ip: detect_lan_ip(),
+            virtual_lans: Vec::new(),
+            ip_public: String::new(),
+            port,
+            port_configured: false,
+            port_reachable: None,
+            warning: Some("no_public_ip"),
+        });
+    Json(status).into_response()
+}
+
+pub async fn api_get_stream_info() -> Json<Value> {
+    let backend = tokio::task::spawn_blocking(dxgi_capture::HybridCapturer::probe_backend)
+        .await
+        .unwrap_or("gdi_bitblt");
+    Json(json!({
+        "capture_backend": backend,
+        "codec": "mjpeg",
+        "h264_webrtc_ready": false,
+        "audio_supported": true,
+    }))
 }
 
 // ============================================================================
@@ -108,6 +159,24 @@ pub async fn root_page(State(st): State<SharedState>) -> Html<String> {
 
 pub async fn get_icon() -> Response {
     ([(header::CONTENT_TYPE, "image/png")], ICON_BYTES).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct NotifQuery {
+    after: Option<u64>,
+}
+
+pub async fn api_get_notifications(
+    State(st): State<SharedState>,
+    headers: HeaderMap,
+    Query(q): Query<NotifQuery>,
+) -> Response {
+    if let Err(r) = check_origin(&headers) {
+        return r;
+    }
+    let store = st.store.lock().await;
+    let (items, latest) = store.notifications_after(q.after.unwrap_or(0));
+    Json(json!({ "notifications": items, "latest_id": latest })).into_response()
 }
 
 pub async fn get_ip(State(st): State<SharedState>) -> Json<Value> {
@@ -234,6 +303,9 @@ pub async fn set_config(
     }
     if let Some(dir) = payload.get("download_dir").and_then(|v| v.as_str()) {
         store.config.download_dir = files::sanitize_dir_path(dir);
+    }
+    if let Some(a) = payload.get("audio_enabled").and_then(|v| v.as_bool()) {
+        store.config.audio_enabled = a;
     }
 
     let path = store.config_path.clone();
@@ -740,6 +812,42 @@ pub async fn set_session_direct_connect(
     };
     s.direct_connect = q.enabled;
     Json(json!({ "ok": true, "direct_connect": q.enabled })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct CtrlModeQuery {
+    mode: String,
+}
+
+pub async fn set_session_controller_mode(
+    State(st): State<SharedState>,
+    headers: HeaderMap,
+    AxumPath(sid): AxumPath<String>,
+    Query(q): Query<CtrlModeQuery>,
+) -> Response {
+    if let Err(r) = check_origin(&headers) {
+        return r;
+    }
+    if !matches!(q.mode.as_str(), "remote" | "gamepad") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "detail": "invalid_mode" })),
+        )
+            .into_response();
+    }
+    let mut store = st.store.lock().await;
+    let Some(s) = store.sessions.get_mut(&sid) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "detail": "session_not_found" })),
+        )
+            .into_response();
+    };
+    s.controller_mode = q.mode.clone();
+    if let Some(tx) = store.control_tx.get(&sid) {
+        let _ = tx.send(json!({ "type": "mode_changed", "controller_mode": q.mode }).to_string());
+    }
+    Json(json!({ "ok": true, "controller_mode": q.mode })).into_response()
 }
 
 // ============================================================================

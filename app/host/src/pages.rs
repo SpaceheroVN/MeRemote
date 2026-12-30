@@ -107,9 +107,8 @@ ws.onmessage = (ev) => {
       reusable_url: m.reusable_url,
     }));
     setMsg("Kết nối thành công", "ok");
-    const target = m.reusable_url
-      ? m.reusable_url
-      : `/web/controller.html?device_id=${encodeURIComponent(m.device_id)}&device_secret=${encodeURIComponent(m.device_secret)}&remote=${m.conn_type === "remote" ? "1" : "0"}`;
+    const grantParam = m.join_grant ? `&grant=${encodeURIComponent(m.join_grant)}` : "";
+    const target = `/web/controller.html?device_id=${encodeURIComponent(m.device_id)}&device_secret=${encodeURIComponent(m.device_secret)}&remote=${m.conn_type === "remote" ? "1" : "0"}${grantParam}`;
     location.href = target;
   } else if (m.type === "rejected") {
     waitBox.classList.add("hidden");

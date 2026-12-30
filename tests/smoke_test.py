@@ -68,7 +68,7 @@ check("vi.json theme.auto == Tu dong", json.loads(read_text("app/locales/vi.json
 check("vi.json ctrl.clipboard == Gui len may tinh", json.loads(read_text("app/locales/vi.json")).get("ctrl.clipboard") == "Gửi lên máy tính")
 check("vi.json btn.send_paste == Dan len may tinh", json.loads(read_text("app/locales/vi.json")).get("btn.send_paste") == "Dán lên máy tính")
 check("vi.json btn.browse == Chon", json.loads(read_text("app/locales/vi.json")).get("btn.browse") == "Chọn")
-check("README khong con dau em-dash", "—" not in read_text("README.md"))
+check("README khong con dau em-dash", "\u2014" not in read_text("README.md"))
 
 man = json.loads(read_text("extension/manifest.json"))
 check("manifest phien ban 0.0.1", man.get("version") == "0.0.1")
@@ -273,7 +273,7 @@ try:
     eff_dir = cfg.get("effective_download_dir", "")
     check("mac dinh download_dir nam trong Documents/MeRemote", "Documents" in eff_dir and eff_dir.endswith("MeRemote"), eff_dir)
 
-    # Local 2 phút, Remote 5 phút — TOTP bắt đầu đếm đủ 30s khi vừa tạo mã
+    # Local 2 phút, Remote 5 phút - TOTP bắt đầu đếm đủ 30s khi vừa tạo mã
     lp = json.loads(http("/api/pair?mode=local", "POST")[0])
     check("Local TTL <= 120s", lp["expires_in"] <= 120 and len(lp["code_6"]) == 6)
     check("Local TOTP bat dau tu 30s", 29 <= lp["code_expires_in"] <= 30, str(lp["code_expires_in"]))
@@ -284,27 +284,47 @@ try:
     check("QR remote PNG ok", http("/api/qr/" + rp["slug"])[1] == 200)
     check("QR /api/qr/url PNG ok", http("/api/qr/url?url=http://127.0.0.1:8797/join/x")[1] == 200)
 
-    # Mặc định direct_connect=False -> chờ duyệt -> Chấp nhận -> hiện ô nhập 6 số
+    # Local chỉ cần chủ máy phê duyệt (không cần nhập mã 6 số)
     ws = ws_connect(f"/ws/join?slug={lp['slug']}&client_uid=dev-1")
     wmsg = json.loads(ws_recv_frame(ws)[1].decode())
-    check("mac dinh waiting_approval truoc khi nhap code", wmsg.get("type") == "waiting_approval")
+    check("mac dinh waiting_approval truoc khi ket noi", wmsg.get("type") == "waiting_approval")
     http(f"/api/pending/{wmsg['request_id']}/approve", "POST")
-    check("duyet xong moi hien need_code", json.loads(ws_recv_frame(ws)[1].decode()).get("type") == "need_code")
-    ws_send_json(ws, {"action": "verify_code", "code": lp["code_6"]})
     p1 = json.loads(ws_recv_frame(ws)[1].decode())
     ws.close()
-    check("paired thanh cong va bat dau #1", p1.get("type") == "paired" and p1.get("number") == 1)
+    check("Local duyet xong vao thang paired (khong can 6 so)", p1.get("type") == "paired" and p1.get("number") == 1 and p1.get("player") == "P1" and bool(p1.get("join_grant")))
     check("QR da dung tra 404", http("/api/qr/" + lp["slug"])[1] == 404)
 
-    # Stream JPEG bằng ScreenCapturer tái sử dụng
+    # /ws/device kèm join_grant 1 lần -> vào thẳng paired KHÔNG hỏi duyệt lần 2!
+    dws_grant = ws_connect(f"/ws/device?device_id={p1['device_id']}&device_secret={p1['device_secret']}&grant={p1['join_grant']}")
+    dg_paired = json.loads(ws_recv_frame(dws_grant)[1].decode())
+    dws_grant.close()
+    check("ws/device co join_grant khong bi hoi duyet lan 2", dg_paired.get("type") == "paired")
+
+    # /ws/device KHÔNG có grant và direct_connect=False -> BẮT BUỘC phải chờ phê duyệt
+    dws_off = ws_connect(f"/ws/device?device_id={p1['device_id']}&device_secret={p1['device_secret']}")
+    dw_msg = json.loads(ws_recv_frame(dws_off)[1].decode())
+    check("ws/device khi tat direct_connect phai waiting_approval", dw_msg.get("type") == "waiting_approval")
+    http(f"/api/pending/{dw_msg['request_id']}/approve", "POST")
+    dw_paired = json.loads(ws_recv_frame(dws_off)[1].decode())
+    dws_off.close()
+    check("ws/device duyet xong moi paired", dw_paired.get("type") == "paired")
+
+    # Đổi controller_mode riêng cho phiên #1
+    cm_resp = json.loads(http(f"/api/sessions/{p1['session_id']}/controller_mode?mode=gamepad", "POST")[0])
+    check("doi controller_mode rieng cho phien #1", cm_resp.get("controller_mode") == "gamepad")
+
+    # Stream JPEG vẫn hoạt động ngay cả khi host mode = console_only
+    http("/api/config", "POST", {"mode": "console_only"})
     sws = ws_connect(f"/ws/screen?session_id={p1['session_id']}&fps=15&quality=60&scale=50")
     op, frame = ws_recv_frame(sws)
     sws.close()
-    check("ws/screen tra anh JPEG", op == 2 and frame[:3] == b"\xff\xd8\xff")
+    http("/api/config", "POST", {"mode": "both"})
+    check("ws/screen tra anh JPEG ca o che do console_only", op == 2 and frame[:3] == b"\xff\xd8\xff")
 
     # Bật trực tiếp kết nối RIÊNG cho phiên #1 (dev-1):
-    # - thiết bị đã từng ghép nối -> bỏ qua cả duyệt lẫn mã 6 số
+    # - thiết bị đã từng ghép nối -> bỏ qua cả duyệt lẫn mã 6 số + tạo thông báo extension
     # - thiết bị lạ (dev-new) -> vẫn phải chờ duyệt
+    n_before = json.loads(http("/api/notifications?after=0")[0]).get("latest_id", 0)
     dc_resp = json.loads(http(f"/api/sessions/{p1['session_id']}/direct_connect?enabled=true", "POST")[0])
     check("bat direct_connect rieng cho phien #1", dc_resp.get("direct_connect") is True)
 
@@ -314,12 +334,17 @@ try:
     sessions = json.loads(http("/api/sessions")[0])["sessions"]
     check("dev-1 direct_connect bo qua duyet & 6 so", p2.get("type") == "paired" and p2.get("number") == 1)
     check("cung thiet bi giu 1 phien #1", len(sessions) == 1)
+    n_after = json.loads(http(f"/api/notifications?after={n_before}")[0]).get("notifications", [])
+    check("direct_connect tao thong bao cho extension", len(n_after) >= 1 and n_after[-1].get("kind") == "direct_login")
 
     rp2 = json.loads(http("/api/pair?mode=remote", "POST")[0])
     ws_new = ws_connect(f"/ws/join?slug={rp2['slug']}&client_uid=dev-new")
     wnew = json.loads(ws_recv_frame(ws_new)[1].decode())
+    check("Remote thiet bi moi van bi waiting_approval", wnew.get("type") == "waiting_approval")
+    http(f"/api/pending/{wnew['request_id']}/approve", "POST")
+    need_c = json.loads(ws_recv_frame(ws_new)[1].decode())
     ws_new.close()
-    check("thiet bi moi van bi waiting_approval", wnew.get("type") == "waiting_approval")
+    check("Remote duyet xong van yeu cau need_code", need_c.get("type") == "need_code")
 
     # Kiểm tra lọc dấu nháy kép & nháy đơn trong download_dir
     q_cfg = json.loads(http("/api/config", "POST", {"download_dir": '"\'' + eff_dir + '\'"'})[0])

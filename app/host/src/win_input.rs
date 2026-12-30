@@ -1,7 +1,6 @@
 //! Tương tác hệ thống Windows bằng Win32 FFI: SendInput, bảng nhớ tạm và chụp màn hình JPEG.
 
-use image::codecs::jpeg::JpegEncoder;
-use image::{ColorType, ImageEncoder};
+use jpeg_encoder::{ColorType as JpegColorType, Encoder as JpegEncoder, SamplingFactor};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{copy_nonoverlapping, null_mut};
@@ -93,9 +92,12 @@ struct BitmapInfo {
     bmi_colors: [u32; 1],
 }
 
+const MAPVK_VK_TO_VSC: u32 = 0;
+
 #[link(name = "user32")]
 extern "system" {
     fn SendInput(c_inputs: u32, p_inputs: *const INPUT, cb_size: i32) -> u32;
+    fn MapVirtualKeyW(u_code: u32, u_map_type: u32) -> u32;
     fn GetSystemMetrics(n_index: i32) -> i32;
     fn GetDC(hwnd: *mut c_void) -> *mut c_void;
     fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
@@ -111,7 +113,14 @@ extern "system" {
 extern "system" {
     fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
     fn DeleteDC(hdc: *mut c_void) -> i32;
-    fn CreateCompatibleBitmap(hdc: *mut c_void, cx: i32, cy: i32) -> *mut c_void;
+    fn CreateDIBSection(
+        hdc: *mut c_void,
+        pbmi: *const BitmapInfo,
+        usage: u32,
+        ppv_bits: *mut *mut c_void,
+        h_section: *mut c_void,
+        offset: u32,
+    ) -> *mut c_void;
     fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
     fn DeleteObject(ho: *mut c_void) -> i32;
     fn BitBlt(
@@ -139,15 +148,7 @@ extern "system" {
         h_src: i32,
         rop: u32,
     ) -> i32;
-    fn GetDIBits(
-        hdc: *mut c_void,
-        hbm: *mut c_void,
-        start: u32,
-        c_lines: u32,
-        lpv_bits: *mut c_void,
-        lpbmi: *mut BitmapInfo,
-        usage: u32,
-    ) -> i32;
+    fn GdiFlush() -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -241,12 +242,14 @@ fn send_keyboard_raw(vk: u16, mut flags: u32) {
     if is_extended(vk) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
+    // Bổ sung hardware scan code để các game DirectInput / game cũ (như Tom & Jerry) nhận đầy đủ phím.
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
     let inp = INPUT {
         r#type: INPUT_KEYBOARD,
         u: INPUTUNION {
             ki: KEYBDINPUT {
                 w_vk: vk,
-                w_scan: 0,
+                w_scan: scan,
                 dw_flags: flags,
                 time: 0,
                 dw_extra_info: 0,
@@ -460,8 +463,8 @@ pub struct ScreenCapturer {
     hdc_mem: *mut c_void,
     hbm: *mut c_void,
     old_obj: *mut c_void,
-    bgra: Vec<u8>,
-    rgb: Vec<u8>,
+    bits_ptr: *mut u8,
+    bits_len: usize,
     jpeg_buf: Vec<u8>,
     last_sig: u64,
     same_count: u32,
@@ -479,8 +482,8 @@ impl ScreenCapturer {
             hdc_mem: null_mut(),
             hbm: null_mut(),
             old_obj: null_mut(),
-            bgra: Vec::new(),
-            rgb: Vec::new(),
+            bits_ptr: null_mut(),
+            bits_len: 0,
             jpeg_buf: Vec::with_capacity(96 * 1024),
             last_sig: 0,
             same_count: 0,
@@ -506,12 +509,19 @@ impl ScreenCapturer {
                 self.hdc_screen = null_mut();
             }
         }
+        self.bits_ptr = null_mut();
+        self.bits_len = 0;
         self.w = 0;
         self.h = 0;
     }
 
     fn ensure_ready(&mut self, w: i32, h: i32) -> bool {
-        if self.w == w && self.h == h && !self.hdc_screen.is_null() && !self.hbm.is_null() {
+        if self.w == w
+            && self.h == h
+            && !self.hdc_screen.is_null()
+            && !self.hbm.is_null()
+            && !self.bits_ptr.is_null()
+        {
             return true;
         }
         self.release_gdi();
@@ -521,8 +531,23 @@ impl ScreenCapturer {
                 return false;
             }
             let hdc_mem = CreateCompatibleDC(hdc_screen);
-            let hbm = CreateCompatibleBitmap(hdc_screen, w, h);
-            if hdc_mem.is_null() || hbm.is_null() {
+            let mut bmi: BitmapInfo = zeroed();
+            bmi.bmi_header.bi_size = size_of::<BitmapInfoHeader>() as u32;
+            bmi.bmi_header.bi_width = w;
+            bmi.bmi_header.bi_height = -h;
+            bmi.bmi_header.bi_planes = 1;
+            bmi.bmi_header.bi_bit_count = 32;
+            bmi.bmi_header.bi_compression = BI_RGB;
+            let mut bits: *mut c_void = null_mut();
+            let hbm = CreateDIBSection(
+                hdc_mem,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                null_mut(),
+                0,
+            );
+            if hdc_mem.is_null() || hbm.is_null() || bits.is_null() {
                 if !hbm.is_null() {
                     DeleteObject(hbm);
                 }
@@ -537,11 +562,10 @@ impl ScreenCapturer {
             self.hdc_mem = hdc_mem;
             self.hbm = hbm;
             self.old_obj = old;
+            self.bits_ptr = bits as *mut u8;
+            self.bits_len = (w as usize) * (h as usize) * 4;
             self.w = w;
             self.h = h;
-            let px_count = (w as usize) * (h as usize);
-            self.bgra.resize(px_count * 4, 0);
-            self.rgb.resize(px_count * 3, 0);
             self.last_sig = 0;
         }
         true
@@ -577,10 +601,10 @@ impl ScreenCapturer {
             return None;
         }
 
-        // Thu nhỏ trực tiếp bằng GDI StretchBlt (nhanh hơn nhiều lần so với resize trên CPU)
-        let lines = unsafe {
-            if dst_w == src_w && dst_h == src_h {
-                BitBlt(self.hdc_mem, 0, 0, src_w, src_h, self.hdc_screen, 0, 0, SRCCOPY);
+        // Chụp thẳng vào bộ đệm DIBSection (bỏ hoàn toàn GetDIBits và bước copy BGRA -> RGB)
+        let ok = unsafe {
+            let res = if dst_w == src_w && dst_h == src_h {
+                BitBlt(self.hdc_mem, 0, 0, src_w, src_h, self.hdc_screen, 0, 0, SRCCOPY)
             } else {
                 SetStretchBltMode(self.hdc_mem, COLORONCOLOR);
                 StretchBlt(
@@ -595,54 +619,31 @@ impl ScreenCapturer {
                     src_w,
                     src_h,
                     SRCCOPY,
-                );
-            }
-            let mut bmi: BitmapInfo = zeroed();
-            bmi.bmi_header.bi_size = size_of::<BitmapInfoHeader>() as u32;
-            bmi.bmi_header.bi_width = dst_w;
-            bmi.bmi_header.bi_height = -dst_h;
-            bmi.bmi_header.bi_planes = 1;
-            bmi.bmi_header.bi_bit_count = 32;
-            bmi.bmi_header.bi_compression = BI_RGB;
-            GetDIBits(
-                self.hdc_mem,
-                self.hbm,
-                0,
-                dst_h as u32,
-                self.bgra.as_mut_ptr() as *mut c_void,
-                &mut bmi,
-                DIB_RGB_COLORS,
-            )
+                )
+            };
+            GdiFlush();
+            res
         };
-        if lines == 0 {
+        if ok == 0 {
             return None;
         }
 
-        // Bỏ qua mã hóa JPEG lặp lại nếu màn hình đứng yên (gửi lại tối đa mỗi 12 nhịp)
-        let sig = Self::fast_signature(&self.bgra);
-        if sig == self.last_sig && self.same_count < 12 {
+        let bgra = unsafe { std::slice::from_raw_parts(self.bits_ptr, self.bits_len) };
+
+        // Bỏ qua mã hóa JPEG lặp lại nếu màn hình đứng yên (gửi lại tối đa mỗi 20 nhịp)
+        let sig = Self::fast_signature(bgra);
+        if sig == self.last_sig && self.same_count < 20 {
             self.same_count += 1;
             return None;
         }
         self.last_sig = sig;
         self.same_count = 0;
 
-        // Chuyển đổi BGRA -> RGB trực tiếp trên bộ đệm tái sử dụng
-        for (px, dst) in self
-            .bgra
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(self.rgb.as_chunks_mut::<3>().0.iter_mut())
-        {
-            dst[0] = px[2];
-            dst[1] = px[1];
-            dst[2] = px[0];
-        }
-
+        // Mã hóa trực tiếp BGRA -> JPEG 4:2:0 bằng jpeg-encoder
         self.jpeg_buf.clear();
-        let enc = JpegEncoder::new_with_quality(&mut self.jpeg_buf, quality.clamp(10, 95));
-        enc.write_image(&self.rgb, dst_w as u32, dst_h as u32, ColorType::Rgb8.into())
+        let mut enc = JpegEncoder::new(&mut self.jpeg_buf, quality.clamp(10, 95));
+        enc.set_sampling_factor(SamplingFactor::R_4_2_0);
+        enc.encode(bgra, dst_w as u16, dst_h as u16, JpegColorType::Bgra)
             .ok()?;
         Some(self.jpeg_buf.clone())
     }
@@ -655,56 +656,10 @@ impl Drop for ScreenCapturer {
 }
 
 // ============================================================================
-// Thông báo Windows & hộp thoại chọn thư mục
+// Hộp thoại chọn thư mục gốc của Windows
 // ============================================================================
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Gửi thông báo Windows (non-blocking) khi một thiết bị đăng nhập trực tiếp.
-pub fn show_windows_notification(title: &str, body: &str) {
-    let title = title.to_string();
-    let body = body.to_string();
-    std::thread::spawn(move || {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-
-        let script = r#"
-$t = $env:MR_NOTIFY_TITLE
-$b = $env:MR_NOTIFY_BODY
-try {
-  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-  $safeT = [Security.SecurityElement]::Escape($t)
-  $safeB = [Security.SecurityElement]::Escape($b)
-  $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$safeT</text><text>$safeB</text></binding></visual></toast>")
-  $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-  $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
-  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
-} catch {
-  Add-Type -AssemblyName System.Windows.Forms
-  Add-Type -AssemblyName System.Drawing
-  $n = New-Object System.Windows.Forms.NotifyIcon
-  $n.Icon = [System.Drawing.SystemIcons]::Information
-  $n.BalloonTipTitle = $t
-  $n.BalloonTipText = $b
-  $n.Visible = $true
-  $n.ShowBalloonTip(5000)
-  Start-Sleep -Seconds 5
-  $n.Dispose()
-}
-"#;
-        let _ = Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
-            .env("MR_NOTIFY_TITLE", &title)
-            .env("MR_NOTIFY_BODY", &body)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-    });
-}
 
 /// Mở hộp thoại chọn thư mục gốc của Windows (hiển thị trên cùng cửa sổ trình duyệt).
 pub fn pick_folder_dialog(initial_dir: &str, description: &str) -> Option<String> {

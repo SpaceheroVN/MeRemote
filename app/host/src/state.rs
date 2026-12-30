@@ -122,6 +122,10 @@ pub fn origin_allowed(origin: Option<&str>) -> bool {
         || o.starts_with("chrome-extension://")
 }
 
+fn default_true() -> bool {
+    true
+}
+
 // ---------------- Config ----------------
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostConfig {
@@ -136,6 +140,8 @@ pub struct HostConfig {
     pub theme: String,
     #[serde(default)]
     pub download_dir: String,
+    #[serde(default = "default_true")]
+    pub audio_enabled: bool,
 }
 
 impl Default for HostConfig {
@@ -151,19 +157,28 @@ impl Default for HostConfig {
             language: "auto".to_string(),
             theme: "auto".to_string(),
             download_dir: String::new(),
+            audio_enabled: true,
         }
     }
 }
 
 impl HostConfig {
+    /// Luôn cho phép truyền luồng màn hình (kể cả chế độ Chỉ tay cầm để người chơi nhìn thấy game).
     pub fn allows_screen(&self) -> bool {
-        matches!(self.mode.as_str(), "both" | "remote_only")
+        true
     }
     pub fn allows_remote_input(&self) -> bool {
         matches!(self.mode.as_str(), "both" | "remote_only")
     }
     pub fn allows_gamepad(&self) -> bool {
         matches!(self.mode.as_str(), "both" | "console_only")
+    }
+    pub fn default_controller_mode(&self) -> &'static str {
+        if self.mode == "console_only" {
+            "gamepad"
+        } else {
+            "remote"
+        }
     }
 
     pub fn load(path: &PathBuf) -> Self {
@@ -207,6 +222,9 @@ impl HostConfig {
                 }
                 if let Some(dir) = val.get("download_dir").and_then(|v| v.as_str()) {
                     cfg.download_dir = crate::files::sanitize_dir_path(dir);
+                }
+                if let Some(a) = val.get("audio_enabled").and_then(|v| v.as_bool()) {
+                    cfg.audio_enabled = a;
                 }
                 return cfg;
             }
@@ -294,17 +312,21 @@ pub struct SessionEntry {
     pub secret: String,
     pub permission: String,
     pub direct_connect: bool,
+    pub controller_mode: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionPublic {
     pub id: String,
     pub number: u32,
+    pub player: String,
+    pub player_slot: u32,
     pub device_code: String,
     pub device_slug: String,
     #[serde(rename = "type")]
     pub conn_type: String,
     pub mode: String,
+    pub controller_mode: String,
     pub status: String,
     pub created_at: f64,
     pub last_seen: f64,
@@ -313,15 +335,18 @@ pub struct SessionPublic {
     pub direct_connect: bool,
 }
 
-impl From<&SessionEntry> for SessionPublic {
-    fn from(s: &SessionEntry) -> Self {
+impl SessionPublic {
+    pub fn from_entry(s: &SessionEntry, player_slot: u32) -> Self {
         Self {
             id: s.id.clone(),
             number: s.number,
+            player: format!("P{player_slot}"),
+            player_slot,
             device_code: s.device_code.clone(),
             device_slug: s.device_slug.clone(),
             conn_type: s.conn_type.clone(),
             mode: s.mode.clone(),
+            controller_mode: s.controller_mode.clone(),
             status: s.status.clone(),
             created_at: s.created_at,
             last_seen: s.last_seen,
@@ -369,6 +394,17 @@ impl AuthLimiter {
     }
 }
 
+// ---------------- Notifications (delivered to Edge/Chrome extension) ----------------
+#[derive(Debug, Clone, Serialize)]
+pub struct NotificationEntry {
+    pub id: u64,
+    pub kind: String,
+    pub number: u32,
+    pub device_code: String,
+    pub conn_type: String,
+    pub created_at: f64,
+}
+
 // ---------------- Global Store ----------------
 pub struct AppStore {
     pub config: HostConfig,
@@ -380,6 +416,9 @@ pub struct AppStore {
     pub client_to_session: HashMap<String, String>,
     pub control_tx: HashMap<String, mpsc::UnboundedSender<String>>,
     pub pressed_keys: HashMap<String, HashSet<u16>>,
+    pub join_grants: HashMap<String, (String, f64)>,
+    pub notifications: Vec<NotificationEntry>,
+    pub next_notif_id: u64,
     pub limiter: AuthLimiter,
 }
 
@@ -397,8 +436,77 @@ impl AppStore {
             client_to_session: HashMap::new(),
             control_tx: HashMap::new(),
             pressed_keys: HashMap::new(),
+            join_grants: HashMap::new(),
+            notifications: Vec::new(),
+            next_notif_id: 1,
             limiter: AuthLimiter::default(),
         }
+    }
+
+    /// Cấp mã bàn giao 1 lần (30s) từ `/ws/join` sang `/ws/device` để không bị hỏi duyệt 2 lần.
+    pub fn issue_join_grant(&mut self, sid: &str) -> String {
+        let now = now_secs();
+        self.join_grants.retain(|_, (_, exp)| *exp > now);
+        let token = random_slug(18);
+        self.join_grants
+            .insert(token.clone(), (sid.to_string(), now + 30.0));
+        token
+    }
+
+    pub fn consume_join_grant(&mut self, grant: &str, sid: &str) -> bool {
+        if grant.is_empty() {
+            return false;
+        }
+        let now = now_secs();
+        self.join_grants.retain(|_, (_, exp)| *exp > now);
+        match self.join_grants.remove(grant) {
+            Some((gsid, exp)) => gsid == sid && exp > now,
+            None => false,
+        }
+    }
+
+    /// Tính vị trí Player (P1, P2, P3, ...) theo thứ tự số phiên tăng dần.
+    pub fn player_slot_for(&self, sid: &str) -> u32 {
+        let mut sorted: Vec<(&String, u32)> = self
+            .sessions
+            .iter()
+            .map(|(id, s)| (id, s.number))
+            .collect();
+        sorted.sort_by_key(|(_, n)| *n);
+        for (idx, (id, _)) in sorted.iter().enumerate() {
+            if id.as_str() == sid {
+                return (idx + 1) as u32;
+            }
+        }
+        1
+    }
+
+    pub fn push_notification(&mut self, kind: &str, number: u32, device_code: &str, conn_type: &str) {
+        let id = self.next_notif_id;
+        self.next_notif_id += 1;
+        self.notifications.push(NotificationEntry {
+            id,
+            kind: kind.to_string(),
+            number,
+            device_code: device_code.to_string(),
+            conn_type: conn_type.to_string(),
+            created_at: now_secs(),
+        });
+        if self.notifications.len() > 50 {
+            let excess = self.notifications.len() - 50;
+            self.notifications.drain(0..excess);
+        }
+    }
+
+    pub fn notifications_after(&self, after_id: u64) -> (Vec<NotificationEntry>, u64) {
+        let latest = self.next_notif_id.saturating_sub(1);
+        let items = self
+            .notifications
+            .iter()
+            .filter(|n| n.id > after_id)
+            .cloned()
+            .collect();
+        (items, latest)
     }
 
     pub fn next_session_number(&self) -> u32 {
@@ -450,6 +558,7 @@ impl AppStore {
             secret,
             permission: self.config.permission.clone(),
             direct_connect: false,
+            controller_mode: self.config.default_controller_mode().to_string(),
         };
         self.slug_to_session.insert(device_slug, id.clone());
         if !client_uid.is_empty() {
@@ -468,6 +577,7 @@ impl AppStore {
             self.client_to_session.remove(&removed.client_uid);
         }
         self.control_tx.remove(sid);
+        self.join_grants.retain(|_, (gsid, _)| gsid != sid);
         Some(removed)
     }
 
@@ -486,9 +596,13 @@ impl AppStore {
     }
 
     pub fn list_sessions(&self) -> Vec<SessionPublic> {
-        let mut out: Vec<SessionPublic> = self.sessions.values().map(SessionPublic::from).collect();
-        out.sort_by_key(|s| s.number);
-        out
+        let mut sorted: Vec<&SessionEntry> = self.sessions.values().collect();
+        sorted.sort_by_key(|s| s.number);
+        sorted
+            .into_iter()
+            .enumerate()
+            .map(|(idx, s)| SessionPublic::from_entry(s, (idx + 1) as u32))
+            .collect()
     }
 
     pub fn list_pending(&mut self) -> Vec<PendingEntry> {
