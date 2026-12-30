@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0d1424">
+<title>MeRemote</title>
+<link rel="stylesheet" href="css/controller.css">
+</head>
+<body data-theme="dark" data-lang="vi">
+<!-- Nền luồng màn hình máy tính toàn màn hình -->
+<div class="stage" id="stage">
+  <img id="screenView" class="screen-img" alt="MeRemote" draggable="false">
+  <div id="screenPlaceholder" class="screen-placeholder">
+    <img src="/icon.png" alt="MeRemote" class="ph-logo">
+    <div id="statusBadge" class="status-pill" data-i18n="msg.scan_qr">Quét mã QR để bắt đầu</div>
+  </div>
+  <div id="viewOnlyBadge" class="view-only-pill hidden" data-i18n="msg.screen_only">Chỉ xem</div>
+  <button type="button" id="btnResetZoom" class="zoom-pill hidden" aria-label="Reset zoom">100%</button>
+  <div id="editBanner" class="edit-banner hidden">
+    <span data-i18n="msg.edit_mode_hint">Kéo thả các nút tới vị trí mong muốn rồi nhấn Hoàn tất</span>
+    <button type="button" class="btn primary btn-sm" id="btnEditDone" data-i18n="ctrl.btn_edit_done">Hoàn tất chỉnh vị trí</button>
+  </div>
+  <div id="touchRipple" class="touch-ripple"></div>
+</div>
+
+<!-- Nút 3 gạch ngang góc trái trên -->
+<button type="button" class="menu-fab" id="btnMenu" aria-label="Menu">
+  <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+    <path d="M4 7h16M4 12h16M4 17h16"/>
+  </svg>
+  <span class="menu-dot" id="connDot"></span>
+</button>
+
+<!-- Lớp nút tay cầm ảo (chế độ Tay cầm) -->
+<div id="gamepadLayer" class="gamepad-layer hidden">
+  <div class="gp-widget" data-widget="shoulders-l" id="wShouldersL">
+    <button type="button" class="gp-btn gp-shoulder" data-ctrl="l2">L2</button>
+    <button type="button" class="gp-btn gp-shoulder" data-ctrl="l">L1</button>
+  </div>
+  <div class="gp-widget" data-widget="shoulders-r" id="wShouldersR">
+    <button type="button" class="gp-btn gp-shoulder" data-ctrl="r">R1</button>
+    <button type="button" class="gp-btn gp-shoulder" data-ctrl="r2">R2</button>
+  </div>
+  <div class="gp-widget" data-widget="system" id="wSystem">
+    <button type="button" class="gp-btn gp-sys" data-ctrl="select">Select</button>
+    <button type="button" class="gp-btn gp-sys" data-ctrl="start">Start</button>
+  </div>
+  <div class="gp-widget" data-widget="dpad" id="wDpad">
+    <div class="dpad">
+      <button type="button" class="gp-btn up" data-ctrl="up">▲</button>
+      <button type="button" class="gp-btn left" data-ctrl="left">◀</button>
+      <button type="button" class="gp-btn center" data-ctrl="center">●</button>
+      <button type="button" class="gp-btn right" data-ctrl="right">▶</button>
+      <button type="button" class="gp-btn down" data-ctrl="down">▼</button>
+    </div>
+  </div>
+  <div class="gp-widget" data-widget="face" id="wFace">
+    <div class="face">
+      <button type="button" class="gp-btn fy" data-ctrl="y">Y</button>
+      <button type="button" class="gp-btn fx" data-ctrl="x">X</button>
+      <button type="button" class="gp-btn fb" data-ctrl="b">B</button>
+      <button type="button" class="gp-btn fa" data-ctrl="a">A</button>
+    </div>
+  </div>
+</div>
+
+<!-- Hai nút bong bóng di chuyển được bên phải (chế độ Điều khiển) -->
+<div id="bubbleLayer" class="bubble-layer">
+  <button type="button" class="float-bubble" id="bubbleType" data-bubble="type" title="Gõ chữ">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 7V4h16v3M9 20h6M12 4v16"/>
+    </svg>
+  </button>
+  <button type="button" class="float-bubble" id="bubbleKb" data-bubble="kb" title="Bàn phím">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="5" width="20" height="14" rx="2"/>
+      <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8"/>
+    </svg>
+  </button>
+</div>
+
+<!-- Bảng bàn phím 2 chế độ: Gõ văn bản / Giả lập bàn phím -->
+<div id="kbSheet" class="kb-sheet hidden">
+  <div class="kb-head">
+    <div class="dn-tabs kb-tabs">
+      <button type="button" class="dn-tab is-active" id="kbTabType" data-i18n="ctrl.kb_type">Gõ văn bản</button>
+      <button type="button" class="dn-tab" id="kbTabEmu" data-i18n="ctrl.kb_emu">Giả lập bàn phím</button>
+    </div>
+    <button type="button" class="icon-btn" id="btnKbClose" aria-label="Close">✕</button>
+  </div>
+
+  <!-- Chế độ 1: Gõ văn bản gửi lên máy tính -->
+  <div id="kbModeType" class="kb-body">
+    <div class="kb-input-row">
+      <input type="text" id="typeInput" autocomplete="off" data-i18n-placeholder="ctrl.kb_type_placeholder" placeholder="Nhập nội dung để gửi lên máy tính">
+      <button type="button" class="btn primary btn-sm" id="btnSendType" data-i18n="btn.send">Gửi</button>
+    </div>
+    <div class="kb-quick-row">
+      <button type="button" class="btn secondary btn-sm" data-quick="enter">Enter</button>
+      <button type="button" class="btn secondary btn-sm" data-quick="back">Backspace</button>
+      <button type="button" class="btn secondary btn-sm" data-quick="tab">Tab</button>
+      <button type="button" class="btn secondary btn-sm" data-quick="esc">Esc</button>
+      <button type="button" class="btn secondary btn-sm" data-quick="space">Space</button>
+    </div>
+  </div>
+
+  <!-- Chế độ 2: Giả lập bàn phím 61 phím (ANSI 60%) -->
+  <div id="kbModeEmu" class="kb-body hidden">
+    <div id="emuRows" class="emu-rows kb-61"></div>
+  </div>
+</div>
+
+<!-- Ngăn kéo cài đặt (mở từ nút 3 gạch ngang) -->
+<div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+<aside id="drawer" class="drawer hidden" aria-hidden="true">
+  <div class="drawer-head">
+    <div class="drawer-brand">
+      <img src="/icon.png" alt="MeRemote" class="drawer-logo">
+      <div>
+        <div class="drawer-title" data-i18n="ctrl.menu">Cài đặt điều khiển</div>
+        <div class="drawer-sub" id="drawerMeta">--</div>
+      </div>
+    </div>
+    <button type="button" class="icon-btn" id="btnDrawerClose" aria-label="Close">✕</button>
+  </div>
+
+  <div class="drawer-scroll">
+    <!-- Chế độ: Tay cầm / Điều khiển -->
+    <div class="drawer-group">
+      <div class="group-title" data-i18n="setting.mode">Chế độ hoạt động</div>
+      <div class="dn-tabs">
+        <button type="button" class="dn-tab" id="tabModeRemote" data-i18n="mode.remote_pc">Điều khiển</button>
+        <button type="button" class="dn-tab" id="tabModeGamepad" data-i18n="mode.gamepad">Tay cầm</button>
+      </div>
+      <div class="msg" id="remoteGestureHint" data-i18n="ctrl.kb_hint_remote">Chạm để nhấp trái, nhấn giữ để nhấp phải, chạm hai lần để nhấp đúp</div>
+    </div>
+
+    <!-- Hiển thị và truyền tải (tùy chỉnh phía thiết bị nhận) -->
+    <div class="drawer-group">
+      <div class="group-title" data-i18n="ctrl.display">Hiển thị và truyền tải</div>
+      <div class="field-row">
+        <label for="selClientQuality" data-i18n="setting.jpeg_quality">Chất lượng hình ảnh</label>
+        <select id="selClientQuality" class="dn-native-select">
+          <option value="0" data-i18n="opt.auto">Tự động</option>
+          <option value="30" data-i18n="opt.low">Thấp</option>
+          <option value="50" data-i18n="opt.medium">Trung bình</option>
+          <option value="70" data-i18n="opt.high">Cao</option>
+          <option value="90" data-i18n="opt.best">Tốt nhất</option>
+        </select>
+      </div>
+      <div class="field-row">
+        <label for="selClientFps" data-i18n="setting.fps">Tốc độ khung hình</label>
+        <select id="selClientFps" class="dn-native-select">
+          <option value="0" data-i18n="opt.auto">Tự động</option>
+          <option value="15">15</option>
+          <option value="20">20</option>
+          <option value="30">30</option>
+          <option value="60">60</option>
+        </select>
+      </div>
+      <div class="field-row">
+        <label for="selClientScale" data-i18n="setting.scale">Tỷ lệ độ phân giải</label>
+        <select id="selClientScale" class="dn-native-select">
+          <option value="50">50%</option>
+          <option value="75">75%</option>
+          <option value="100">100%</option>
+          <option value="125">125%</option>
+        </select>
+      </div>
+      <div class="field-row">
+        <label data-i18n="ctrl.orientation">Xoay màn hình</label>
+        <div class="seg-3" id="orientSeg">
+          <button type="button" class="seg-btn is-active" data-orient="auto" data-i18n="ctrl.orient_auto">Tự động</button>
+          <button type="button" class="seg-btn" data-orient="portrait" data-i18n="ctrl.orient_portrait">Dọc</button>
+          <button type="button" class="seg-btn" data-orient="landscape" data-i18n="ctrl.orient_landscape">Ngang</button>
+        </div>
+      </div>
+      <button type="button" class="btn secondary full" id="btnFullscreen" data-i18n="btn.fullscreen">Toàn màn hình</button>
+    </div>
+
+    <!-- Cài đặt nút bấm -->
+    <div class="drawer-group">
+      <div class="group-title" data-i18n="ctrl.btn_settings">Cài đặt nút bấm</div>
+      <div class="slider-row">
+        <div class="slider-head">
+          <span data-i18n="ctrl.btn_opacity">Độ mờ nút</span>
+          <strong id="lblOpacity">80%</strong>
+        </div>
+        <input type="range" id="rangeOpacity" min="20" max="100" value="80">
+      </div>
+      <div class="slider-row">
+        <div class="slider-head">
+          <span data-i18n="ctrl.btn_scale">Độ lớn nút</span>
+          <strong id="lblScale">100%</strong>
+        </div>
+        <input type="range" id="rangeScale" min="60" max="150" value="100">
+      </div>
+      <div class="btn-pair">
+        <button type="button" class="btn secondary" id="btnEditLayout" data-i18n="ctrl.btn_edit_start">Chỉnh vị trí nút</button>
+        <button type="button" class="btn ghost" id="btnResetLayout" data-i18n="btn.reset">Đặt lại</button>
+      </div>
+      <label class="toggle-row">
+        <span data-i18n="ctrl.vibration">Rung phản hồi</span>
+        <span class="toggle">
+          <input type="checkbox" id="chkVib" checked>
+          <span class="toggle-slider"></span>
+        </span>
+      </label>
+    </div>
+
+    <!-- Bảng dán dữ liệu -->
+    <div class="drawer-group">
+      <div class="group-title" data-i18n="ctrl.clipboard">Gửi lên máy tính</div>
+      <textarea id="clipText" rows="3" data-i18n-placeholder="ctrl.clipboard_placeholder" placeholder="Nhập hoặc dán nội dung cần chuyển qua lại"></textarea>
+      <div class="btn-pair">
+        <button type="button" class="btn primary" id="btnClipPaste" data-i18n="btn.send_paste">Dán lên máy tính</button>
+        <button type="button" class="btn secondary" id="btnClipPull" data-i18n="btn.pull_clipboard">Lấy từ máy tính</button>
+      </div>
+    </div>
+
+    <!-- Truyền tệp -->
+    <div class="drawer-group">
+      <div class="group-title" data-i18n="ctrl.files">Truyền tệp</div>
+      <input type="file" id="fileInput" class="hidden" accept="*/*" multiple>
+      <div class="btn-pair">
+        <button type="button" class="btn primary" id="btnUploadFile" data-i18n="btn.upload_file">Gửi tệp lên máy tính</button>
+        <button type="button" class="btn ghost" id="btnRefreshFiles" data-i18n="btn.refresh">Làm mới</button>
+      </div>
+      <div id="fileList" class="file-list"></div>
+    </div>
+
+    <!-- Ngôn ngữ & Chủ đề -->
+    <div class="drawer-group">
+      <div class="field-row">
+        <label for="selLang" data-i18n="setting.language">Ngôn ngữ</label>
+        <select id="selLang" class="dn-native-select">
+          <option value="auto" data-i18n="lang.auto">Tự động</option>
+          <option value="vi" data-i18n="lang.vi">Tiếng Việt</option>
+          <option value="en" data-i18n="lang.en">English</option>
+        </select>
+      </div>
+      <div class="field-row">
+        <label for="selTheme" data-i18n="setting.theme">Chủ đề giao diện</label>
+        <select id="selTheme" class="dn-native-select">
+          <option value="dark" data-i18n="theme.dark">Tối</option>
+          <option value="light" data-i18n="theme.light">Sáng</option>
+          <option value="auto" data-i18n="theme.auto">Tự động</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Gán phím tay cầm -->
+    <details class="drawer-group keymap-details">
+      <summary class="group-title clickable summary-arrow">
+        <span data-i18n="ctrl.key_map">Gán phím tay cầm</span>
+        <svg class="summary-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6 9l6 6 6-6"/>
+        </svg>
+      </summary>
+      <div class="msg" data-i18n="ctrl.key_map_hint">Chọn một ô rồi nhấn phím mới trên bàn phím để thay đổi</div>
+      <div id="mapGrid" class="map-grid"></div>
+    </details>
+  </div>
+
+  <div class="drawer-foot">
+    <button type="button" class="btn danger full" id="btnDisconnect" data-i18n="btn.disconnect">Ngắt kết nối</button>
+  </div>
+</aside>
+
+<!-- Màn hình chờ duyệt -->
+<div id="pendingOverlay" class="pending-overlay hidden">
+  <div class="pending-card">
+    <div class="pending-number" id="pendingNumber">--</div>
+    <div class="pending-code" id="pendingCode">--</div>
+    <div class="msg" id="pendingMsg" data-i18n="pending.waiting">Đang chờ chủ máy xác nhận kết nối</div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="js/i18n.js"></script>
+<script src="js/layouts.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

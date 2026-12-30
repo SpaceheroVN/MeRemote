@@ -1,0 +1,25 @@
+# Rust
+target/
+Cargo.lock
+**/*.rs.bk
+
+# MeRemote runtime & build artifacts
+app/config.json
+app/host/config.json
+app/native/
+app/meremote-host.exe
+*.log
+
+# Python (test cache)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.tmp
+*.bak

@@ -1,0 +1,29 @@
+[package]
+name = "meremote-host"
+version = "0.0.1"
+edition = "2021"
+
+[[bin]]
+name = "meremote-host"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.7", features = ["ws", "query"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
+tower-http = { version = "0.6", features = ["cors", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+qrcode = { version = "0.14", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+hmac = "0.12"
+sha1 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+rand = "0.8"
+futures-util = "0.3"
+base64 = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

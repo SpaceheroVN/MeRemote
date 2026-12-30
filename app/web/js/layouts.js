@@ -1,0 +1,63 @@
+/* Bố cục bàn phím 61 phím (ANSI 60%) và ánh xạ nút tay cầm ảo mặc định. */
+const MR_KB_61_ROWS = [
+  [
+    { k: "esc", l: "Esc", u: 1, mod: true },
+    { k: "1", l: "1", fn: "f1", fnl: "F1" },
+    { k: "2", l: "2", fn: "f2", fnl: "F2" },
+    { k: "3", l: "3", fn: "f3", fnl: "F3" },
+    { k: "4", l: "4", fn: "f4", fnl: "F4" },
+    { k: "5", l: "5", fn: "f5", fnl: "F5" },
+    { k: "6", l: "6", fn: "f6", fnl: "F6" },
+    { k: "7", l: "7", fn: "f7", fnl: "F7" },
+    { k: "8", l: "8", fn: "f8", fnl: "F8" },
+    { k: "9", l: "9", fn: "f9", fnl: "F9" },
+    { k: "0", l: "0", fn: "f10", fnl: "F10" },
+    { k: "-", l: "-", fn: "f11", fnl: "F11" },
+    { k: "=", l: "=", fn: "f12", fnl: "F12" },
+    { k: "back", l: "⌫", u: 2, mod: true, fn: "delete", fnl: "Del" },
+  ],
+  [
+    { k: "tab", l: "Tab", u: 1.5, mod: true },
+    { k: "q", l: "Q" }, { k: "w", l: "W", fn: "up", fnl: "↑" },
+    { k: "e", l: "E" }, { k: "r", l: "R" }, { k: "t", l: "T" },
+    { k: "y", l: "Y" }, { k: "u", l: "U" }, { k: "i", l: "I", fn: "snapshot", fnl: "Prt" },
+    { k: "o", l: "O", fn: "home", fnl: "Home" }, { k: "p", l: "P", fn: "pageup", fnl: "PgU" },
+    { k: "[", l: "[" }, { k: "]", l: "]" },
+    { k: "\\", l: "\\", u: 1.5 },
+  ],
+  [
+    { k: "capslock", l: "Caps", u: 1.75, mod: true, isCaps: true },
+    { k: "a", l: "A", fn: "left", fnl: "←" },
+    { k: "s", l: "S", fn: "down", fnl: "↓" },
+    { k: "d", l: "D", fn: "right", fnl: "→" },
+    { k: "f", l: "F" }, { k: "g", l: "G" }, { k: "h", l: "H" },
+    { k: "j", l: "J" }, { k: "k", l: "K" },
+    { k: "l", l: "L", fn: "end", fnl: "End" },
+    { k: ";", l: ";", fn: "pagedown", fnl: "PgD" },
+    { k: "'", l: "'" },
+    { k: "enter", l: "Enter", u: 2.25, mod: true },
+  ],
+  [
+    { k: "shift", l: "Shift", u: 2.25, mod: true, isMod: "shift" },
+    { k: "z", l: "Z" }, { k: "x", l: "X" }, { k: "c", l: "C" },
+    { k: "v", l: "V" }, { k: "b", l: "B" }, { k: "n", l: "N" },
+    { k: "m", l: "M" }, { k: ",", l: "," }, { k: ".", l: "." },
+    { k: "/", l: "/" },
+    { k: "shift", l: "Shift", u: 2.75, mod: true, isMod: "shift" },
+  ],
+  [
+    { k: "ctrl", l: "Ctrl", u: 1.25, mod: true, isMod: "ctrl" },
+    { k: "win", l: "Win", u: 1.25, mod: true, isMod: "win" },
+    { k: "alt", l: "Alt", u: 1.25, mod: true, isMod: "alt" },
+    { k: "space", l: "Space", u: 6.25 },
+    { k: "alt", l: "Alt", u: 1.25, mod: true, isMod: "alt" },
+    { k: "fn", l: "Fn", u: 1.25, mod: true, isFn: true },
+    { k: "contextmenu", l: "Menu", u: 1.25, mod: true },
+    { k: "ctrl", l: "Ctrl", u: 1.25, mod: true, isMod: "ctrl" },
+  ],
+];
+
+const MR_DEFAULT_PROFILES = {
+  p1: { up: "up", down: "down", left: "left", right: "right", center: "enter", a: "z", b: "x", x: "a", y: "s", l: "q", r: "w", l2: "1", r2: "2", start: "enter", select: "space" },
+  p2: { up: "i", down: "k", left: "j", right: "l", center: "shift", a: "u", b: "o", x: "n", y: "m", l: "7", r: "8", l2: "9", r2: "0", start: "shift", select: "back" },
+};
